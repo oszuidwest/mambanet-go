@@ -64,7 +64,7 @@ Other nodes can change how often a sensor is reported. At a slower rate only the
 
 ## An engine
 
-The engine runs on a separate connection `c` and sends the state of the button to a lamp on another node. The first object of that node has a `State` actuator of one byte.
+The engine runs on a separate connection `c` and sends the state of the button to a lamp on another node. The first custom object of that node has a `State` actuator of one byte.
 
 ```go
 engine := &mambanet.Node{
@@ -91,7 +91,7 @@ if err := c.Ping(mambanet.Broadcast); err != nil { return err }
 return c.Run(ctx, nil, engine)
 ```
 
-A node sends its sensor changes to its default engine, or to everyone as long as it has none. The engine looks up both nodes by their identity, because an address can change.
+A node sends its sensor changes to its default engine, or to everyone as long as it has none. The engine checks the sender's identity and looks up the lamp's current address, because an address can change.
 
 `Nodes` lists the nodes that have announced themselves on this connection. The `Ping` before `Run` asks all nodes to do that right away. An engine announces itself every second and is removed after four seconds without an announcement. Any other node is removed after 110 seconds. Set `OnNodeChange` on the connection to hear when nodes come and go.
 
@@ -105,7 +105,7 @@ You can give `Run` more than one node. Messages between those nodes stay inside 
 
 ## Running your own network
 
-Every network needs one address server, which gives the nodes their addresses. A router passes messages between links, so that nodes on UDP can reach nodes on Ethernet. This program runs both, with a pipe between them. Replace `192.0.2.10` with the address of your own network interface.
+Every network needs one address server, which gives the nodes their addresses. A router passes messages between links. This program runs both and connects UDP clients to the address server through a pipe. Replace `192.0.2.10` with the address of your own network interface.
 
 ```go
 socket, err := net.ListenUDP("udp", &net.UDPAddr{

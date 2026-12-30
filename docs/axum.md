@@ -20,7 +20,7 @@ The console stores every node, so keep the identity of a device the same. Two no
 
 Keep the manufacturer and product numbers below `0x8000`. The console can give an address to a node with a higher number, such as `0xffff`, and still fail to link it to anything. D&R hasn't reserved the `0x7fff` in the examples.
 
-The console remembers the objects for each manufacturer, product and major firmware version. Change `Firmware` when you change `Objects`. Otherwise the console keeps using the old ones.
+The console remembers object descriptions by manufacturer, product and major firmware version, so change `Firmware` when you change `Objects`.
 
 ## Buttons and readings
 
