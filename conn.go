@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -44,24 +43,22 @@ type Conn struct {
 	mu      sync.Mutex
 	nodes   table[struct{}]
 	changed chan struct{}
-	served  []*Node       // the nodes of Run
-	local   []delivery    // for the served nodes
-	wake    chan struct{} // tells the loop of Run to look at local
+	served  []*Node      // the nodes of Run
+	input   chan arrival // set together with served
+	backlog []Message    // from the served nodes to each other, only for the loop of Run
 }
 
-// A delivery waits for the loop of Run. It lapses when the context of its sender ends.
-type delivery struct {
+// An arrival is a message for the loop of Run, or the reason that no more will come.
+type arrival struct {
 	Message
-	sender context.Context
+	local context.Context // of a local sender; nil for a message from the link
+	err   error
 }
 
 // NewStream takes ownership of a full duplex byte stream such as a [net.Pipe].
 // Close must interrupt concurrent reads and writes and return promptly.
 func NewStream(stream io.ReadWriteCloser) *Conn {
-	return &Conn{
-		conn: stream, writing: make(chan struct{}, 1), done: make(chan struct{}),
-		changed: make(chan struct{}), wake: make(chan struct{}, 1),
-	}
+	return &Conn{conn: stream, writing: make(chan struct{}, 1), done: make(chan struct{}), changed: make(chan struct{})}
 }
 
 // Dial opens UDP to a host with an optional port. Always reuse a fixed
@@ -131,44 +128,47 @@ func (c *Conn) Send(messages ...Message) error {
 	return nil
 }
 
-// send writes m to the link and queues it for the served nodes that must see it too.
-// It never waits for the loop of Run, which also sends. A message for a served node
-// stays here. The Axum's gateway would return it, and one press of a button would
-// then count twice.
+// send is for every goroutine but the loop of Run, which would wait for itself here.
 func (c *Conn) send(ctx context.Context, m Message) error {
-	if err := c.ended(ctx); err != nil {
+	local, err := c.transmit(ctx, m)
+	if err != nil || !local {
 		return err
 	}
+	m.Data = bytes.Clone(m.Data)
+	select {
+	case c.input <- arrival{Message: m, local: ctx}:
+		return nil
+	case <-c.done:
+		return net.ErrClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// transmit writes m to the link and tells whether a served node must see it too.
+// A message for a served node stays here. The Axum's gateway would return it, and
+// one press of a button would then count twice.
+func (c *Conn) transmit(ctx context.Context, m Message) (local bool, err error) {
+	if err := c.ended(ctx); err != nil {
+		return false, err
+	}
 	if err := m.validate(); err != nil {
-		return err
+		return false, err
 	}
 	b, err := m.MarshalBinary()
 	if err != nil {
-		return err
+		return false, err
 	}
 	c.mu.Lock()
 	served := c.served
 	c.mu.Unlock()
-	local := slices.ContainsFunc(served, func(n *Node) bool {
-		addr, _, ok := n.Address()
-		return ok && addr == m.To
-	})
-	if !local {
-		if err := c.write(ctx, b); err != nil {
-			return err
+	for _, n := range served {
+		if addr, _, ok := n.Address(); ok && addr == m.To {
+			return true, nil
 		}
 	}
-	if local || m.To == Broadcast && len(served) > 0 {
-		m.Data = bytes.Clone(m.Data)
-		c.mu.Lock()
-		c.local = append(c.local, delivery{m, ctx})
-		c.mu.Unlock()
-		select {
-		case c.wake <- struct{}{}:
-		default:
-		}
-	}
-	return nil
+	local = m.To == Broadcast && len(served) > 0
+	return local, c.write(ctx, b)
 }
 
 // ended tells why nothing may be sent any more. Look before each step: a select
@@ -276,22 +276,21 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 	// This also interrupts a blocked read or write.
 	context.AfterFunc(ctx, func() { _ = c.Close() })
 	c.mu.Lock()
-	c.served = nodes
+	c.served, c.input = nodes, make(chan arrival, queueSize)
 	c.mu.Unlock()
-	input := make(chan Message, queueSize)
-	var end error // why input was closed
 	callbacks := make(chan func(), queueSize)
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		defer close(input)
-		end = c.read(func(m Message) error {
+		pass := func(a arrival) error {
 			select {
-			case input <- m:
+			case c.input <- a:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		})
+		}
+		// The end comes after the messages that were read before it.
+		_ = pass(arrival{err: c.read(func(m Message) error { return pass(arrival{Message: m}) })})
 	})
 	wg.Go(func() {
 		// Finish accepted events even if the last read also returned EOF.
@@ -305,7 +304,7 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 		_ = c.Close()
 		wg.Wait()
 		c.mu.Lock()
-		c.served, c.local = nil, nil
+		c.served = nil
 		c.nodes = table[struct{}]{}
 		c.mu.Unlock()
 	}()
@@ -318,49 +317,64 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
-	err := c.tick(nodes, time.Now())
+	err := c.tick(ctx, nodes, time.Now())
 	for err == nil && ctx.Err() == nil {
+		// First the replies: after a slow write the repeat of a request may already
+		// wait in input, and it would run again before its reply ends the request.
+		if len(c.backlog) > 0 {
+			m := c.backlog[0]
+			c.backlog = c.backlog[1:]
+			err = c.dispatch(ctx, nodes, m, post)
+			continue
+		}
 		select {
 		case <-ctx.Done():
-		case m, ok := <-input:
-			if !ok {
-				err = end
+		case a := <-c.input:
+			if a.err != nil {
+				err = a.err
 				continue
 			}
-			err = c.dispatch(nodes, m, post)
-			if received != nil {
-				post(func() { received(m) })
+			if a.local != nil && a.local.Err() != nil {
+				continue // the request ended while this waited
 			}
-		case <-c.wake:
-			c.mu.Lock()
-			local := c.local
-			c.local = nil
-			c.mu.Unlock()
-			for _, d := range local {
-				if err == nil && d.sender.Err() == nil { // else its request ended while this waited
-					err = c.dispatch(nodes, d.Message, post)
-				}
+			err = c.dispatch(ctx, nodes, a.Message, post)
+			if a.local == nil && received != nil {
+				post(func() { received(a.Message) })
 			}
 		case <-ticker.C:
 			now := time.Now()
 			c.discover(AddressMessage{}, now, post) // forgets silent nodes
-			err = c.tick(nodes, now)
+			err = c.tick(ctx, nodes, now)
 		}
 	}
 	cancel(err) // an earlier reason stays
 	return context.Cause(ctx)
 }
 
-func (c *Conn) tick(nodes []*Node, now time.Time) error {
+// reply sends what a served node has to say from within the loop of Run.
+func (c *Conn) reply(ctx context.Context, messages []Message) error {
+	for _, m := range messages {
+		local, err := c.transmit(ctx, m)
+		if err != nil {
+			return err
+		}
+		if local {
+			c.backlog = append(c.backlog, m)
+		}
+	}
+	return nil
+}
+
+func (c *Conn) tick(ctx context.Context, nodes []*Node, now time.Time) error {
 	for _, n := range nodes {
-		if err := c.Send(n.Tick(now)...); err != nil {
+		if err := c.reply(ctx, n.Tick(now)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Conn) dispatch(nodes []*Node, m Message, post func(func())) error {
+func (c *Conn) dispatch(ctx context.Context, nodes []*Node, m Message, post func(func())) error {
 	now := time.Now()
 	if m.Type == TypeAddress {
 		a, _ := ParseAddress(m.Data)
@@ -374,7 +388,7 @@ func (c *Conn) dispatch(nodes []*Node, m Message, post func(func())) error {
 		if err != nil && m.Type == TypeAddress {
 			return err // from the AddressStore, because the message is usable
 		}
-		if err := c.Send(out...); err != nil {
+		if err := c.reply(ctx, out); err != nil {
 			return err
 		}
 	}

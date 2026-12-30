@@ -267,7 +267,20 @@ func TestEndedLocalRequestDoesNothing(t *testing.T) {
 		if set != 0 {
 			t.Errorf("set %d times after the request had failed", set)
 		}
-		_, err := a.SetActuator(t.Context(), address, FirstObject, StateValue(1, 1))
+		// This time the request survives the wait. Its first reply must
+		// stop the retry that queued up behind it.
+		if err := NewStream(r).Ping(ServerAddress); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		result := make(chan error, 1)
+		go func() {
+			_, err := a.SetActuator(t.Context(), address, FirstObject, StateValue(1, 1))
+			result <- err
+		}()
+		time.Sleep(1200 * time.Millisecond)
+		readMessage(t, r)
+		err := <-result
 		synctest.Wait()
 		if err != nil || set != 1 {
 			t.Errorf("next request set it %d times: %v", set, err)
