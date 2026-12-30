@@ -112,8 +112,9 @@ Use `GetInfo`, `GetSensor`, `GetActuator`, `SetActuator`, `GetFrequency` and
 engine commands, so there are no methods for them. An acknowledgement must
 match the peer, message ID, object and response action. Requests send up to
 15 times at one-second intervals. Use a context deadline for a shorter wait.
-A lost reply can cause a command to run twice. A new write to an object
-stops an older one that still waits, which then returns `ErrReplaced`.
+A lost reply can cause a command to run twice. Repeating `SetActuator`
+or `SetFrequency` on the same remote object replaces any pending call
+to that method. The older call returns `ErrReplaced`.
 
 Nodes on the same connection reach each other inside the program. Only
 broadcasts and messages for other nodes go out on the link.
@@ -155,9 +156,10 @@ It drops links that fall 4096 messages behind and clients that stay
 silent for 110 seconds. It accepts up to 1024 links and clients.
 
 The server reserves `0x1ffff` and assigns the first free address starting
-at 1. Assignments never expire. When it starts it asks which nodes are
-there, so that it leaves their addresses alone. Use `AddressServer.Store`
-to also remember nodes that are off at that moment. Store errors stop `Run`.
+at 1. Assignments never expire. At startup the server pings all nodes
+and reserves addresses as replies arrive. It accepts requests immediately.
+Use `AddressServer.Store` to keep assignments across restarts, including
+those of offline nodes. Store errors stop `Run`.
 Each address table and the server hold up to 4096 entries and ignore
 new entries when full. Use a trusted network. Messages are unauthenticated.
 

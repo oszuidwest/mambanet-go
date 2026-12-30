@@ -138,11 +138,6 @@ func TestRun(t *testing.T) {
 }
 
 func TestRunSendsNothing(t *testing.T) {
-	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	good := &Node{Identity: Identity{1, 1, 1}}
@@ -152,22 +147,19 @@ func TestRunSendsNothing(t *testing.T) {
 		"same twice":    func(c *Conn) error { return c.Run(t.Context(), nil, good, good) },
 		"full router":   func(c *Conn) error { return (&Router{active: maxLinks}).Bridge(t.Context(), c) },
 	} {
-		conn, err := Dial(t.Context(), listener.LocalAddr().String(), 0)
-		if err != nil {
-			t.Fatal(err)
-		}
+		l, r := net.Pipe()
+		t.Cleanup(func() { r.Close() })
+		w := &halfWriter{ReadWriteCloser: l}
+		conn := NewStream(w)
 		if err := run(conn); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 		if _, err := conn.WaitNode(t.Context(), good.Identity); !errors.Is(err, net.ErrClosed) {
 			t.Errorf("%s: connection left open: %v", name, err)
 		}
-	}
-	if err := listener.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if n, _, err := listener.ReadFrom(make([]byte, 200)); err == nil {
-		t.Errorf("received %d bytes", n)
+		if w.written != 0 {
+			t.Errorf("%s: wrote %d bytes", name, w.written)
+		}
 	}
 }
 

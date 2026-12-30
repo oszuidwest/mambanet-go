@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -140,7 +139,8 @@ func TestRoutedNetwork(t *testing.T) {
 
 	transports := []string{"udp", "tcp"}
 	if runtime.GOOS != "windows" {
-		path := filepath.Join(t.TempDir(), "m")
+		t.Chdir(t.TempDir()) // The full path can exceed the Unix socket limit.
+		path := "m"
 		unix, err := net.Listen("unix", path)
 		if err != nil {
 			t.Fatal(err)
@@ -170,7 +170,8 @@ func TestHalfCloseAndDrain(t *testing.T) {
 				if runtime.GOOS == "windows" {
 					t.Skip("Unix sockets are only tested on other systems")
 				}
-				address, dial = filepath.Join(t.TempDir(), "m"), DialUnix
+				t.Chdir(t.TempDir())
+				address, dial = "m", DialUnix
 			}
 			l, err := net.Listen(network, address)
 			if err != nil {

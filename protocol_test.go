@@ -530,6 +530,9 @@ func TestSensorReportingIntervals(t *testing.T) {
 			}
 			update(4)
 			ask(t, n, 1, ObjectMessage{1104, SetFrequency, StateValue(0, 1)})
+			if got := n.Tick(start.Add(24 * time.Second)); len(got) != 0 {
+				t.Fatal("sent a pending reading after disabling reports")
+			}
 			update(5)
 			if got := n.Tick(start.Add(25 * time.Second)); len(got) != 0 {
 				t.Fatal("sent a disabled reading")
