@@ -1,0 +1,36 @@
+version: "2"
+
+linters:
+  enable:
+    - gocritic
+    - gocyclo
+    - godot
+    - godoclint
+    - dupword
+    - misspell
+    - errorlint
+    - gosec
+    - modernize
+    - nilerr
+    - nolintlint
+    - unparam
+    - unconvert
+    - bodyclose
+  settings:
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+        - performance
+    gocyclo:
+      min-complexity: 20
+    godot:
+      scope: toplevel
+      exclude: ['^ ?SPDX-License-Identifier']
+    gosec:
+      excludes:
+        - G115 # packing numbers into bytes is what this package does
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gosec, gocyclo, errcheck]
