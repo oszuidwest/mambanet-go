@@ -62,7 +62,8 @@ edge := func(state uint32) error {
 `Run` validates all nodes before sending, requests an address starting at
 zero and retries every six seconds. It answers requests and announces
 each ordinary node every 30 seconds. When the connection fails or the
-context ends, `Run` closes the link. Open a new connection to reconnect.
+context ends, `Run` closes the link. Requests and events that were still
+under way are lost then. Open a new connection to reconnect.
 
 `UpdateSensor` keeps the latest reading. Frequency 0 disables reports,
 1 sends immediately and 2 through 7 limit the rate. Mark buttons and
@@ -150,15 +151,15 @@ Use `router.Serve(ctx, listener)` with a TCP or Unix `net.Listener` and
 `router.Bridge(ctx, conn)` with any other link. Run each on the same
 router in a separate goroutine. Connect links without loops. The router
 learns valid announcements and floods broadcasts and unknown destinations.
-It closes a link that falls
-4096 messages behind and clients that stay silent for 110 seconds.
+It drops links that fall 4096 messages behind and clients that stay
+silent for 110 seconds. It accepts up to 1024 links and clients.
 
 The server reserves `0x1ffff` and assigns the first free address starting
-at 1. It remembers identities and engine addresses in memory. Supply
-`AddressServer.Store` to keep assignments across restarts. A router accepts
-up to 1024 concurrent links and clients. Each address table and the server
-hold up to 4096 entries. Further new entries are ignored at capacity.
-Use a trusted network. MambaNet messages carry no authentication.
+at 1. Assignments never expire. When it starts it asks which nodes are
+there, so that it leaves their addresses alone. Use `AddressServer.Store`
+to also remember nodes that are off at that moment. Store errors stop `Run`.
+Each address table and the server hold up to 4096 entries and ignore
+new entries when full. Use a trusted network. Messages are unauthenticated.
 
 ## Before you connect to an Axum
 

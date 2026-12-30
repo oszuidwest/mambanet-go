@@ -76,7 +76,9 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.send(b[:9]) // half a message must not harm the next one
+	split := reference(t, "messages.txt")["button"]
+	g.send(split[:9]) // A message cannot span UDP datagrams.
+	g.send(split[9:])
 	g.send(b)
 	if a, err := ParseAddress(g.receive().Data); err != nil || a.Address != 8 || a.Services != ServiceValid {
 		t.Fatalf("confirmation %+v (%v)", a, err)

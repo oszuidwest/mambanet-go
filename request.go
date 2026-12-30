@@ -54,10 +54,13 @@ func (n *Node) register(r *request) (conn *Conn, from, id uint32, err error) {
 		return nil, 0, 0, fmt.Errorf("mambanet: invalid destination %d", r.to)
 	}
 	// Repeating an old value could undo the new one. libmbn also stops doing that.
-	for id, old := range n.pending {
-		if set := r.action == SetActuator || r.action == SetFrequency; set && old.to == r.to && old.number == r.number && old.action == r.action {
-			delete(n.pending, id)
-			old.end(ErrReplaced)
+	if r.action == SetActuator || r.action == SetFrequency {
+		for id, old := range n.pending {
+			if old.to == r.to && old.number == r.number && old.action == r.action {
+				delete(n.pending, id)
+				old.end(ErrReplaced)
+				break
+			}
 		}
 	}
 	if len(n.pending) >= 4096 {

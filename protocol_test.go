@@ -248,7 +248,7 @@ func TestEndedLocalRequestDoesNothing(t *testing.T) {
 		b := &Node{Identity: Identity{1, 1, 2}, Objects: []Object{{Actuator: Range{Type: State, Size: 1, Max: 1}}}, OnActuator: func(uint16, Value) { set++ }}
 		done := make(chan error, 1)
 		go func() { done <- c.Run(t.Context(), nil, a, b) }()
-		for range 4 {
+		for range 6 {
 			readMessage(t, r)
 		}
 		synctest.Wait()
@@ -313,7 +313,9 @@ func TestReplyBeforeEnd(t *testing.T) {
 			a := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{}}
 			ran, done := make(chan error, 1), make(chan error, 1)
 			go func() { ran <- c.Run(t.Context(), nil, a) }()
-			readMessage(t, r)
+			for range 3 {
+				readMessage(t, r)
+			}
 			go func() { _, err := a.GetSensor(t.Context(), 2, 7); done <- err }()
 			m := readMessage(t, r)
 			data, _ := ObjectMessage{7, SensorResponse, UintValue(99, 1)}.MarshalBinary()
@@ -439,7 +441,11 @@ func (s *testStore) Save(a AddressMessage) error     { s.saved = append(s.saved,
 func TestAddressServer(t *testing.T) {
 	store := &testStore{}
 	server := &Node{Identity: Identity{1, 15, 1}, Server: &AddressServer{Store: store}}
-	if a, err := ParseAddress(server.Tick(start)[0].Data); err != nil || a.Services != ServiceValid|ServiceServer || a.Address != ServerAddress {
+	hello := server.Tick(start)
+	if ping, err := ParseAddress(hello[1].Data); err != nil || ping != (AddressMessage{Action: AddressPing}) {
+		t.Fatalf("server does not ask who is there: %+v (%v)", ping, err)
+	}
+	if a, err := ParseAddress(hello[0].Data); err != nil || a.Services != ServiceValid|ServiceServer || a.Address != ServerAddress {
 		t.Fatalf("server announcement %+v: %v", a, err)
 	}
 	ask := func(a AddressMessage, seconds int, want int) AddressMessage {

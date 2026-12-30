@@ -188,7 +188,8 @@ func (n *Node) announce(now time.Time) []Message {
 	if !n.Identity.valid() {
 		return nil
 	}
-	if n.Server != nil {
+	started := n.Server != nil && !n.valid
+	if started {
 		n.address, n.valid = ServerAddress, true
 	}
 	a := AddressMessage{Identity: n.Identity, Action: AddressInfo, Address: n.address, Engine: n.engine}
@@ -206,12 +207,18 @@ func (n *Node) announce(now time.Time) []Message {
 			n.next = now.Add(time.Second)
 		}
 	}
-	return []Message{{To: Broadcast, From: n.address, Type: TypeAddress, Data: a.bytes()}}
+	out := []Message{{To: Broadcast, From: n.address, Type: TypeAddress, Data: a.bytes()}}
+	if started {
+		// Hear which addresses are taken before somebody asks for a new one.
+		ping := AddressMessage{Action: AddressPing}
+		out = append(out, Message{To: Broadcast, From: n.address, Type: TypeAddress, Data: ping.bytes()})
+	}
+	return out
 }
 
 // Handle processes a message from the network and returns the messages to send back.
-// It ignores messages for other nodes. An error means that the message was damaged
-// or made no sense; the node just goes on.
+// It ignores messages for other nodes. An error can mean a damaged message
+// or a failure to load or save an address assignment.
 func (n *Node) Handle(m Message, now time.Time) ([]Message, error) {
 	return n.handle(m, now, func(f func()) { f() })
 }
@@ -283,8 +290,7 @@ func (n *Node) handleObject(m Message, now time.Time, post func(func())) ([]Mess
 	n.mu.Unlock()
 
 	if o.Action == SetActuator && value.Type != Error {
-		o.Value = Value{value.Type, bytes.Clone(value.Data)}
-		n.notifyActuator(o, post)
+		n.notifyActuator(o.Number, value, post)
 	}
 	if o.Action == SensorChanged && n.OnSensor != nil {
 		v := Value{o.Type, bytes.Clone(o.Data)}
@@ -296,12 +302,13 @@ func (n *Node) handleObject(m Message, now time.Time, post func(func())) ([]Mess
 	return objectReply(m, from, o, action, value)
 }
 
-func (n *Node) notifyActuator(o ObjectMessage, post func(func())) {
-	if n.object(o.Number) != nil && n.OnActuator != nil {
-		post(func() { n.OnActuator(o.Number, o.Value) })
+func (n *Node) notifyActuator(number uint16, v Value, post func(func())) {
+	if n.OnActuator != nil && n.object(number) != nil {
+		v.Data = bytes.Clone(v.Data)
+		post(func() { n.OnActuator(number, v) })
 	}
-	if o.Number == 17 && o.bits() != 0 && n.OnTime != nil {
-		post(func() { n.OnTime(time.Unix(int64(o.bits()), 0)) })
+	if number == 17 && v.bits() != 0 && n.OnTime != nil {
+		post(func() { n.OnTime(time.Unix(int64(v.bits()), 0)) })
 	}
 }
 

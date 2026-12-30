@@ -3,7 +3,6 @@
 package mambanet
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -134,7 +133,7 @@ func (r Range) check(v Value) error {
 // resize returns v with the size of the range, as libmbn stores it.
 func (r Range) resize(v Value) Value {
 	if len(v.Data) == r.Size {
-		return Value{v.Type, bytes.Clone(v.Data)}
+		return v // ParseObject already copied the data.
 	}
 	switch v.Type {
 	case Octets, Bits:

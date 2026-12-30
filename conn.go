@@ -209,7 +209,7 @@ func (c *Conn) write(ctx context.Context, b []byte) error {
 	return err
 }
 
-// read has one decoder for the whole link. It starts again at each start byte.
+// read keeps partial messages only on byte streams.
 func (c *Conn) read(visit func(Message) error) error {
 	var d Decoder
 	size := 2048
@@ -222,6 +222,9 @@ func (c *Conn) read(visit func(Message) error) error {
 			return err
 		}
 		n, err := c.conn.Read(buf)
+		if c.packet {
+			d.buf = d.buf[:0]
+		}
 		for _, m := range d.Feed(buf[:n]) {
 			if e := visit(m); e != nil {
 				return e

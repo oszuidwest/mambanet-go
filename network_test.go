@@ -273,92 +273,67 @@ func TestRouterLearnsForgetsAndIsolatesSlowPeer(t *testing.T) {
 	})
 }
 
+// routedPipes waits for all the links to join inside a synctest bubble.
+func routedPipes(t *testing.T, count int) []net.Conn {
+	t.Helper()
+	var router Router
+	var wg sync.WaitGroup
+	ends := make([]net.Conn, count)
+	for i := range ends {
+		side, end := net.Pipe()
+		ends[i] = end
+		t.Cleanup(func() { end.Close() })
+		wg.Go(func() {
+			if err := router.Bridge(t.Context(), NewStream(side)); !errors.Is(err, context.Canceled) {
+				t.Errorf("bridge ended with %v", err)
+			}
+		})
+	}
+	t.Cleanup(wg.Wait)
+	synctest.Wait()
+	return ends
+}
+
 // A burst must not cut off a link that keeps reading.
 func TestRouterPassesBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		var router Router
-		var ends [2]net.Conn
-		done := make(chan error, 2)
-		for i := range ends {
-			var side net.Conn
-			side, ends[i] = net.Pipe()
-			t.Cleanup(func() { ends[i].Close() })
-			go func() { done <- router.Bridge(ctx, NewStream(side)) }()
-		}
-		synctest.Wait()
+		ends := routedPipes(t, 2)
 		b, err := Message{From: 1, To: Broadcast, Type: 42}.MarshalBinary()
 		if err != nil {
 			t.Fatal(err)
 		}
-		const burst = 2000
-		go func() { _, _ = ends[0].Write(bytes.Repeat(b, burst)) }()
-		for i := range burst {
-			if m := readMessage(t, ends[1]); m.Type != 42 {
-				t.Fatalf("message %d: %+v", i, m)
-			}
-		}
-		cancel()
-		for range ends {
-			if err := <-done; !errors.Is(err, context.Canceled) {
-				t.Errorf("bridge ended with %v", err)
-			}
+		want := bytes.Repeat(b, 2000)
+		go func() { _, _ = ends[0].Write(want) }()
+		got := make([]byte, len(want))
+		if n, err := io.ReadFull(ends[1], got); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("burst of %d bytes: got %d bytes, %v", len(want), n, err)
 		}
 	})
 }
 
 func TestRouterKeepsStreamDecodersSeparate(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	var router Router
-	done := make(chan error, 1)
-	go func() { done <- router.Serve(ctx, l) }()
-	defer func() { cancel(); <-done }()
-	dial := func() net.Conn {
-		t.Helper()
-		c, err := new(net.Dialer).DialContext(ctx, "tcp", l.Addr().String())
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		ends := routedPipes(t, 3)
+		observer, a, b := ends[0], ends[1], ends[2]
+		check := func(c net.Conn, data []byte, want uint32) {
+			t.Helper()
+			if _, err := c.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if got := readMessage(t, observer); got.ID != want {
+				t.Fatalf("got %+v, want ID %d", got, want)
+			}
 		}
-		deadline, _ := ctx.Deadline()
-		c.SetDeadline(deadline)
-		return c
-	}
-	observer := dial()
-	defer observer.Close()
-	a := dial()
-	defer a.Close()
-	b := dial()
-	defer b.Close()
-	// A completed first message ensures each stream has been accepted.
-	send := func(c net.Conn, b []byte) {
-		t.Helper()
-		if _, err := c.Write(b); err != nil {
-			t.Fatal(err)
+		msg := func(id uint32) []byte {
+			b, err := Message{From: id, To: Broadcast, Type: 42, ID: id}.MarshalBinary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
 		}
-	}
-	msg := func(id uint32) []byte {
-		b, err := Message{From: id, To: Broadcast, Type: 42, ID: id}.MarshalBinary()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
-	send(a, append(msg(1), msg(3)[:8]...))
-	if got := readMessage(t, observer); got.ID != 1 {
-		t.Fatalf("first frame: %+v", got)
-	}
-	send(b, msg(2))
-	if got := readMessage(t, observer); got.ID != 2 {
-		t.Fatalf("second client: %+v", got)
-	}
-	send(a, msg(3)[8:])
-	if got := readMessage(t, observer); got.ID != 3 {
-		t.Fatalf("lost first client's partial frame: %+v", got)
-	}
+		partial := msg(3)
+		check(a, append(msg(1), partial[:8]...), 1)
+		check(b, msg(2), 2)
+		check(a, partial[8:], 3)
+	})
 }
