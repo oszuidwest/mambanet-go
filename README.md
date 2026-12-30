@@ -99,7 +99,7 @@ Callbacks can make requests. They run one at a time, in order, so a slow one hol
 
 A running node can read the sensors and actuators of other nodes, set their actuators, and change their reporting frequency and default engine. Such a request is sent up to 15 times, one second apart, until there is a reply. Use a context with a deadline if that takes too long. When a reply gets lost, the other node can carry out the same command twice.
 
-If you call `SetActuator` again for the same object while an earlier call is still waiting, the earlier one returns `ErrReplaced`. `SetFrequency` works the same way.
+If a node starts another `SetActuator` for the same object while an earlier one is still waiting, the earlier one returns `ErrReplaced`. `SetFrequency` works the same way.
 
 You can give `Run` more than one node. Messages between those nodes stay inside the program, except broadcasts, which also go out on the link.
 
@@ -139,7 +139,7 @@ The address server gives out the first free address, starting at 1, and addresse
 
 When it starts, the server asks all nodes which addresses they have. Without a store it gives out no new addresses until five seconds after it first hears a node. If it still misses a reply, two nodes can have the same address for a while, and both act on a command for it.
 
-The server, the router and each connection remember up to 4096 nodes and ignore new ones after that. Messages aren't authenticated, so use a network you trust.
+The server, the router and each connection have an address table for up to 4096 nodes. New nodes aren't added while a table is full. Messages aren't authenticated, so use a network you trust.
 
 ## Testing
 
