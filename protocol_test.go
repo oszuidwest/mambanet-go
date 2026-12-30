@@ -219,7 +219,7 @@ func TestManyReadingsForLocalNodes(t *testing.T) {
 		go func() { _, _ = io.Copy(io.Discard, r) }()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		n := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{}, Objects: make([]Object, queueSize+1)}
+		n := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{Store: &testStore{}}, Objects: make([]Object, queueSize+1)}
 		for i := range n.Objects {
 			n.Objects[i] = Object{Frequency: 2, Sensor: Range{Type: State, Size: 1, Max: 1}}
 		}
@@ -244,7 +244,7 @@ func TestEndedLocalRequestDoesNothing(t *testing.T) {
 		defer r.Close()
 		c := NewStream(l)
 		set := 0
-		a := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{}}
+		a := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{Store: &testStore{}}}
 		b := &Node{Identity: Identity{1, 1, 2}, Objects: []Object{{Actuator: Range{Type: State, Size: 1, Max: 1}}}, OnActuator: func(uint16, Value) { set++ }}
 		done := make(chan error, 1)
 		go func() { done <- c.Run(t.Context(), nil, a, b) }()
@@ -461,6 +461,31 @@ func TestStoreErrorEndsRun(t *testing.T) {
 			t.Fatalf("Run ended with %v", err)
 		}
 	})
+}
+
+func TestServerWaitsForClaims(t *testing.T) {
+	s := &Node{Identity: Identity{1, 15, 1}, Server: &AddressServer{}}
+	a := &Node{Identity: Identity{1, 1, 1}, address: 1, valid: true}
+	b := &Node{Identity: Identity{1, 1, 2}}
+	ping := s.Tick(start)[1]
+	if out, err := s.Handle(b.Tick(start)[0], start); err != nil || len(out) != 0 {
+		t.Fatalf("assigned before ping replies: %+v, %v", out, err)
+	}
+	answer, err := a.Handle(ping, start)
+	if err != nil || len(answer) != 1 {
+		t.Fatalf("ping reply: %+v, %v", answer, err)
+	}
+	if out, err := s.Handle(answer[0], start.Add(time.Second)); err != nil || len(out) != 0 {
+		t.Fatalf("rejected existing claim: %+v, %v", out, err)
+	}
+	retry := start.Add(askEvery)
+	out, err := s.Handle(b.Tick(retry)[0], retry)
+	if err != nil || len(out) != 1 {
+		t.Fatalf("retry: %+v, %v", out, err)
+	}
+	if got, err := ParseAddress(out[0].Data); err != nil || got.Identity != b.Identity || got.Address != 2 || got.Services&ServiceValid == 0 {
+		t.Fatalf("assignment: %+v, %v", got, err)
+	}
 }
 
 func TestAddressServer(t *testing.T) {

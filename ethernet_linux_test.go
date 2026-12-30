@@ -22,7 +22,7 @@ func TestEthernetOnOneHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
-	server := &Node{Identity: Identity{1, 1, 1}, Name: "Server", Server: &AddressServer{}}
+	server := &Node{Identity: Identity{1, 1, 1}, Name: "Server", Server: &AddressServer{Store: &testStore{}}}
 	client := &Node{Identity: Identity{1, 2, 1}, Name: "Client"}
 	for _, n := range []*Node{server, client} {
 		c, err := OpenEthernet(name)

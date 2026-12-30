@@ -19,16 +19,19 @@ type AddressStore interface {
 }
 
 // AddressServer assigns the first free address starting at 1. Give one Node
-// on the network a Server. The zero value keeps assignments in memory.
+// on the network a Server. The zero value keeps assignments in memory. It gives
+// out no new address until five seconds after it first hears a node, to learn
+// which are taken.
 type AddressServer struct {
 	Store    AddressStore
 	mu       sync.Mutex
 	assigned map[Identity]AddressMessage
 	used     map[uint32]bool
 	seen     map[Identity]time.Time
+	ready    time.Time
 }
 
-func (s *AddressServer) init() error {
+func (s *AddressServer) init(now time.Time) error {
 	if s.assigned != nil {
 		return nil
 	}
@@ -38,6 +41,8 @@ func (s *AddressServer) init() error {
 		if entries, err = s.Store.Load(); err != nil {
 			return err
 		}
+	} else {
+		s.ready = now.Add(5 * time.Second)
 	}
 	assigned := make(map[Identity]AddressMessage)
 	used := map[uint32]bool{ServerAddress: true}
@@ -57,7 +62,7 @@ func (s *AddressServer) init() error {
 func (s *AddressServer) handle(a AddressMessage, now time.Time) ([]Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.init(); err != nil {
+	if err := s.init(now); err != nil {
 		return nil, err
 	}
 	a.Action = AddressAssign
@@ -77,6 +82,8 @@ func (s *AddressServer) handle(a AddressMessage, now time.Time) ([]Message, erro
 			return nil, nil
 		}
 		a = old
+	case now.Before(s.ready):
+		return nil, nil // the node asks again after askEvery
 	default:
 		a.Address = 1
 		for s.used[a.Address] {

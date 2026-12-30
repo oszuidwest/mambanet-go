@@ -69,7 +69,7 @@ func TestRoutedNetwork(t *testing.T) {
 	left, right := net.Pipe()
 	run("bridge", func() error { return router.Bridge(ctx, NewStream(left)) })
 	server := NewStream(right)
-	if got := startNode(server, &Node{Identity: Identity{1, 1, 1}, Name: "Server", Server: &AddressServer{}}); got != ServerAddress {
+	if got := startNode(server, &Node{Identity: Identity{1, 1, 1}, Name: "Server", Server: &AddressServer{Store: &testStore{}}}); got != ServerAddress {
 		t.Fatalf("server at %d", got)
 	}
 

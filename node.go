@@ -138,7 +138,8 @@ func (n *Node) currentFrequency(number uint16) byte {
 
 // Reset gives up the address and forgets the actuator values. The next Tick asks
 // for an address with address 0. The engine then looks the node up by its identity,
-// so another node that got the old address in the meantime is left alone.
+// so another node that got the old address in the meantime is left alone. Finish
+// calls of UpdateSensor first: a report that is under way keeps the old address.
 func (n *Node) Reset() {
 	n.mu.Lock()
 	defer n.mu.Unlock()

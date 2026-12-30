@@ -159,9 +159,11 @@ silent for 110 seconds. It accepts up to 1024 links and clients.
 
 The server reserves `0x1ffff` and assigns the first free address starting
 at 1. Assignments never expire. At startup the server pings all nodes
-and reserves addresses as replies arrive. It accepts requests immediately.
-Use `AddressServer.Store` to keep assignments across restarts, including
-those of offline nodes. Store errors stop `Run`.
+and reserves addresses as replies arrive. Use `AddressServer.Store` to keep
+assignments across restarts, including those of offline nodes. Without it
+the server gives out no new address until five seconds after it first hears
+a node. If it still misses a reply, two nodes can share an address for a
+while, and both act on a command for it. Store errors stop `Run`.
 Each address table and the server hold up to 4096 entries and ignore
 new entries when full. Use a trusted network. Messages are unauthenticated.
 
