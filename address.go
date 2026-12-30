@@ -16,7 +16,7 @@ type Identity struct{ Manufacturer, Product, Unique uint16 }
 // valid tells whether the identity can be used. Zero means any in a ping.
 func (i Identity) valid() bool { return i.Manufacturer != 0 && i.Product != 0 && i.Unique != 0 }
 
-// String returns the identity as the web interface of the console shows it.
+// String returns the identity as the web interface of the Axum shows it.
 func (i Identity) String() string {
 	return fmt.Sprintf("%04X:%04X:%04X", i.Manufacturer, i.Product, i.Unique)
 }

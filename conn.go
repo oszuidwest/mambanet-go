@@ -13,15 +13,15 @@ import (
 )
 
 const (
-	// Port is the port of the console.
+	// Port is the UDP port of a MambaNet gateway.
 	Port = 34848
 	// LocalPort is a port to send from. Any other fixed port will do, as long as
 	// every program on the same computer has its own.
 	LocalPort = 34849
 )
 
-// Conn is a UDP connection with the gateway of a console. Its methods are safe for
-// concurrent use.
+// Conn is a UDP connection with a MambaNet gateway, such as the one in the rack of an
+// Axum. Its methods are safe for concurrent use.
 //
 // There is no TCP: a TCP client that disappears without saying goodbye can take the
 // gateway of the Axum down with it.
@@ -30,10 +30,10 @@ type Conn struct {
 	running sync.Mutex
 }
 
-// Dial opens a connection with the console at address, a host with or without a
+// Dial opens a connection with the gateway at address, a host with or without a
 // port. Nothing is sent yet.
 //
-// Always use the same localPort, such as LocalPort. The gateway has 999 places for
+// Always use the same localPort, such as LocalPort. The gateway of the Axum has 999 places for
 // addresses and ports that send something. It does not free a place where no node got
 // an address, and it crashes when there is none left. With 0 the system chooses a new
 // port each time; only use that for tests.
@@ -52,7 +52,7 @@ func Dial(ctx context.Context, address string, localPort int) (*Conn, error) {
 // Close closes the connection.
 func (c *Conn) Close() error { return c.conn.Close() }
 
-// Send sends messages, each in a datagram of its own. The gateway joins what it
+// Send sends messages, each in a datagram of its own. The gateway of the Axum joins what it
 // receives into one stream for all clients, so half a message would also damage the
 // next message of another client.
 func (c *Conn) Send(messages ...Message) error {
@@ -68,11 +68,11 @@ func (c *Conn) Send(messages ...Message) error {
 	return nil
 }
 
-// Run keeps nodes on the console until ctx ends or the connection fails, and always
+// Run keeps nodes on the network until ctx ends or the connection fails, and always
 // returns an error. It starts with Reset, so every run asks for new addresses. Only
 // one Run at a time is possible, with all nodes of the connection.
 //
-// UDP does not tell when the console is gone. The engine of an Axum announces itself
+// UDP does not tell when the other side is gone. The engine of an Axum announces itself
 // every second; use received, which may be nil, to see every message and decide.
 func (c *Conn) Run(ctx context.Context, received func(Message), nodes ...*Node) error {
 	if !c.running.TryLock() {

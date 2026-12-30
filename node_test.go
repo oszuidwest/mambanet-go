@@ -218,7 +218,7 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-// The console would drop another node: zero fits all of them.
+// Another node would be dropped: zero fits all of them.
 func TestNeverAnnouncesZeroIdentity(t *testing.T) {
 	if out := new(Node).Tick(start); len(out) != 0 {
 		t.Errorf("sent %+v", out)

@@ -217,11 +217,11 @@ func (r Range) parseLimits(b []byte, limits ...*float64) ([]byte, error) {
 }
 
 // Object is something that can be read or set in a node, such as a button, a fader
-// or a display. The sensor goes from the node to the console, the actuator from the
-// console to the node.
+// or a display. The sensor goes from the node to the network, the actuator from the
+// network to the node.
 type Object struct {
 	Description string // at most 32 bytes
-	Frequency   byte   // how often the console wants changes: 0 is never, 1 at once, 2 to 7 slower
+	Frequency   byte   // how often changes are wanted: 0 is never, 1 at once, 2 to 7 slower
 	Sensor      Range
 	Actuator    Range
 }

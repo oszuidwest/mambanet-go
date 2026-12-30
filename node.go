@@ -18,28 +18,28 @@ const (
 	// ignores requests within 5 seconds of the last message of a node, and it writes
 	// every request to its database.
 	askEvery = 6 * time.Second
-	// announceEvery is the time between two announcements of a valid address. The
-	// console drops a node after 110 seconds without one.
+	// announceEvery is the time between two announcements of a valid address. Others
+	// forget a node after 110 seconds without one.
 	announceEvery = 30 * time.Second
 )
 
 // Node is one device on the network. It gets an address, answers the questions of
-// the console and keeps the values that the console sets.
+// others and keeps the values that they set.
 //
 // Fill in the exported fields before use and leave them alone after that. The
 // methods are safe for concurrent use.
 //
-// The console remembers the objects of a product. Change Firmware when you change
+// The Axum remembers the objects of a product. Change Firmware when you change
 // Objects, or it goes on with the old ones.
 type Node struct {
 	Identity    Identity
 	Parent      Identity // the device this node is part of, if any
 	Description string   // at most 64 bytes
-	Name        string   // the console can change it, see CurrentName; at most 32 bytes
+	Name        string   // others can change it, see CurrentName; at most 32 bytes
 	Firmware    byte     // major version
 	Objects     []Object
 
-	// OnActuator is called for every value that the console sets in an object. The
+	// OnActuator is called for every value that is set in an object. The
 	// value has the type and size of the actuator. OnActuator may call the methods of
 	// the node, but nothing is received until it returns.
 	OnActuator func(number uint16, v Value)
@@ -49,7 +49,7 @@ type Node struct {
 	engine    uint32
 	valid     bool
 	next      time.Time // when the next address message is due
-	name      *string   // set by the console
+	name      *string   // set by others
 	frequency map[uint16]byte
 	actuators map[uint16]Value
 }
@@ -74,7 +74,7 @@ func (n *Node) Validate() error {
 	return nil
 }
 
-// Address returns the address that the console gave to the node, and that of the
+// Address returns the address that was given to the node, and that of the
 // engine it works with. ok is false as long as the node has no address.
 func (n *Node) Address() (address, engine uint32, ok bool) {
 	n.mu.Lock()
@@ -82,7 +82,7 @@ func (n *Node) Address() (address, engine uint32, ok bool) {
 	return n.address, n.engine, n.valid
 }
 
-// CurrentName returns the name of the node, which the console can change.
+// CurrentName returns the name of the node, which others can change.
 func (n *Node) CurrentName() string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -96,7 +96,7 @@ func (n *Node) currentName() string {
 	return n.Name
 }
 
-// Frequency returns how often the console wants to hear about changes of an object,
+// Frequency returns how often others want to hear about changes of an object,
 // see Object.Frequency. The node does not enforce it.
 func (n *Node) Frequency(number uint16) byte {
 	n.mu.Lock()
@@ -135,7 +135,7 @@ func (n *Node) Tick(now time.Time) []Message {
 }
 
 // announce tells the address, or asks for one. It never does so with a zero in the
-// identity: that fits other nodes as well, and the console would drop one of them.
+// identity: that fits other nodes as well, and one of them would be dropped.
 func (n *Node) announce(now time.Time) []Message {
 	if !n.Identity.valid() {
 		return nil
@@ -149,7 +149,7 @@ func (n *Node) announce(now time.Time) []Message {
 	return []Message{{To: Broadcast, From: n.address, Type: TypeAddress, Data: a.bytes()}}
 }
 
-// Handle processes a message from the console and returns the messages to send back.
+// Handle processes a message from the network and returns the messages to send back.
 // It ignores messages for other nodes. An error means that the message was damaged
 // or made no sense; the node just goes on.
 func (n *Node) Handle(m Message, now time.Time) ([]Message, error) {
@@ -357,7 +357,7 @@ func (n *Node) setActuator(o ObjectMessage) Value {
 		}
 		n.engine = engine
 	case o.Number == 17 && o.Type == Uint && len(o.Data) == 4:
-		// The console tells the time. There is no clock here to set.
+		// The network tells the time. There is no clock here to set.
 	case object != nil && object.Actuator.Type != NoData && object.Actuator.Type == o.Type:
 		if n.actuators == nil {
 			n.actuators = make(map[uint16]Value)
@@ -369,7 +369,7 @@ func (n *Node) setActuator(o ObjectMessage) Value {
 	return o.Value
 }
 
-// SensorMessage returns the message that tells the console about an operation on an
+// SensorMessage returns the message that tells the network about an operation on an
 // object, for example that a button is pressed. It goes to the engine, or to
 // everyone as long as the engine is not known.
 func (n *Node) SensorMessage(number uint16, v Value) (Message, error) {
@@ -396,5 +396,5 @@ func (n *Node) SensorMessage(number uint16, v Value) (Message, error) {
 	return Message{To: to, From: n.address, Type: TypeObject, Data: data}, nil
 }
 
-// ErrNoAddress means that the console has not given the node an address yet.
+// ErrNoAddress means that the node has not been given an address yet.
 var ErrNoAddress = errors.New("mambanet: node has no address")

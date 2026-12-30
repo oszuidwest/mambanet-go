@@ -24,7 +24,7 @@ func Example() {
 			Actuator:    mambanet.Range{Type: mambanet.State, Size: 1, Max: 1},
 		}},
 		OnActuator: func(number uint16, v mambanet.Value) {
-			fmt.Printf("the console sets object %d to %v\n", number, v.Data)
+			fmt.Printf("object %d is set to %v\n", number, v.Data)
 		},
 	}
 
@@ -45,7 +45,7 @@ func Example() {
 		}
 		m, err := button.SensorMessage(mambanet.FirstObject, mambanet.StateValue(state, 1))
 		if err != nil {
-			log.Println(err) // ErrNoAddress until the console has given an address
+			log.Println(err) // ErrNoAddress until the node has been given an address
 			continue
 		}
 		if err := conn.Send(m); err != nil {

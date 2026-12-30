@@ -3,12 +3,11 @@
 [![CI](https://github.com/oszuidwest/mambanet-go/actions/workflows/ci.yml/badge.svg)](https://github.com/oszuidwest/mambanet-go/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/oszuidwest/mambanet-go.svg)](https://pkg.go.dev/github.com/oszuidwest/mambanet-go)
 
-MambaNet in pure Go. MambaNet is the protocol that the parts of the D&R Axum radio mixing system use to talk to each other: fader panels, the monitor panel, the engine, the rack cards and software on a PC.
+MambaNet in pure Go. No dependencies.
 
-With this package a Go program can join that network as a device of its own, for example to make buttons, a display or a tally light. It has no dependencies.
+MambaNet is an open protocol by D&R to control studio equipment. Buttons, faders, displays, machines and programs of different makers can work together on one network. They find each other, can be asked what they have to offer, and tell each other what changes. D&R described it in 2008 in a [white paper](http://www.mambanet.org/MambaNet%20-%20Whitepaper%20-%20IBC2008.pdf). Its own Axum mixing console is built on it.
 
-> [!WARNING]
-> An Axum is usually on air. Read [Before you connect](#before-you-connect) first, and try your program outside broadcast hours.
+With this package a Go program can join a MambaNet network as a device of its own.
 
 ## Install
 
@@ -18,7 +17,7 @@ go get github.com/oszuidwest/mambanet-go
 
 ## Use
 
-A device is a `Node` with objects. A sensor is a value that goes to the console, such as a pressed button. An actuator is a value that the console sets, such as the lamp in that button. In the web interface of the console you choose what each object does.
+A device is a `Node` with objects. The sensor of an object is a value that goes to the network, such as a pressed button. The actuator is a value that comes from the network, such as the lamp in that button. An engine on the network decides what each object does. In an Axum you set that up in its web interface.
 
 ```go
 button := &mambanet.Node{
@@ -32,7 +31,7 @@ button := &mambanet.Node{
 		Actuator:    mambanet.Range{Type: mambanet.State, Size: 1, Max: 1},
 	}},
 	OnActuator: func(number uint16, v mambanet.Value) {
-		fmt.Printf("the console sets object %d to %v\n", number, v.Data)
+		fmt.Printf("object %d is set to %v\n", number, v.Data)
 	},
 }
 
@@ -44,7 +43,7 @@ defer conn.Close()
 go func() { log.Println(conn.Run(ctx, nil, button)) }()
 ```
 
-`Run` asks the console for an address, keeps it and answers questions about the node. It returns when the connection fails; wait a moment and call it again.
+`Run` asks for an address, keeps it and answers questions about the node. It returns when the connection fails; wait a moment and call it again.
 
 Call this with 1 when someone presses the button and with 0 when they let go:
 
@@ -52,15 +51,20 @@ Call this with 1 when someone presses the button and with 0 when they let go:
 func operate(state uint32) error {
 	m, err := button.SensorMessage(mambanet.FirstObject, mambanet.StateValue(state, 1))
 	if err != nil {
-		return err // mambanet.ErrNoAddress until the console has given an address
+		return err // mambanet.ErrNoAddress until the node has been given an address
 	}
 	return conn.Send(m)
 }
 ```
 
-You can also use the wire format without a node, for example to read a network capture: see `Decoder`, `ParseMessage`, `ParseAddress`, `ParseObject` and `ParseObjectInfo`.
+MambaNet can run over Ethernet, TCP, UDP, CAN and serial lines. `Conn` only does UDP, but a `Node` works over anything: send what `Tick` and `Handle` return, and give the bytes that come in to a `Decoder`.
 
-## Before you connect
+You can also use the wire format without a node, for example to read a network capture: see `ParseMessage`, `ParseAddress`, `ParseObject` and `ParseObjectInfo`.
+
+## Before you connect to an Axum
+
+> [!WARNING]
+> An Axum is usually on air. Try your program outside broadcast hours first.
 
 The source code of the Axum that we have was last changed in 2013, and it does not forgive much. This is what we found in it and in tests with the original programs:
 
@@ -77,13 +81,13 @@ UDP must be enabled in the web interface of the console, under IP/Clock configur
 
 ## How it was tested
 
-The tests compare our messages with messages made by D&R's own library, libmbn 1.10. We also ran the package against the original gateway, address server, learner and engine in a container: a node gets its address, its objects end up in the database, and the engine sets their values. It has not been used on a real console yet.
+The tests compare our messages with those of D&R's own library, libmbn 1.10. We also ran the package against the original gateway, address server, learner and engine of the Axum in a container: a node gets its address, its objects end up in the database, and the engine sets their values. It has not been used on a real console or with equipment of other makers yet.
 
 ## Differences from libmbn
 
-- No TCP, raw Ethernet or Unix sockets.
-- A node asks for an address every 6 seconds instead of every second. The address server ignores faster requests anyway.
-- A node does not tell the value of a sensor when asked. libmbn answers with 0 if nothing has happened yet, and the engine can take that as an operation.
+- Only UDP is built in: no TCP, raw Ethernet or Unix sockets.
+- A node asks for an address every 6 seconds instead of every second. The address server of the Axum ignores faster requests anyway.
+- A node does not tell the value of a sensor when asked. libmbn answers with 0 if nothing has happened yet, and the engine of the Axum can take that as an operation.
 - Messages are not repeated when an acknowledgement stays away.
 - Negative numbers of 3 bytes are written correctly. libmbn only writes the first byte.
 - `Object.Frequency` is passed on, but keeping to it is up to your program.
