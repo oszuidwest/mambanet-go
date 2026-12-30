@@ -51,7 +51,7 @@ func TestRun(t *testing.T) {
 	g := &gateway{T: t, PacketConn: listener}
 	defer g.Close()
 
-	set := make(chan Value, 1)
+	set := make(chan Value, 2)
 	node := &Node{
 		Identity:   Identity{0xffff, 1, 1},
 		Objects:    []Object{{Sensor: Range{Type: State, Size: 1, Max: 1}, Actuator: Range{Type: State, Size: 1, Max: 1}}},
@@ -100,22 +100,28 @@ func TestRun(t *testing.T) {
 		t.Errorf("button press %+v", m)
 	}
 
-	data, err := ObjectMessage{FirstObject, SetActuator, StateValue(1, 1)}.MarshalBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err = Message{To: 8, From: 2, Type: TypeObject, Data: data}.MarshalBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.send(b)
-	select {
-	case v := <-set:
-		if v.Type != State || v.Data[0] != 1 {
-			t.Errorf("lamp set to %+v", v)
+	var both []byte // a gateway may put more than one message in a datagram
+	for _, on := range []uint32{1, 0} {
+		data, err := ObjectMessage{FirstObject, SetActuator, StateValue(on, 1)}.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Error("lamp not set")
+		b, err := Message{To: 8, From: 2, Type: TypeObject, Data: data}.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		both = append(both, b...)
+	}
+	g.send(both)
+	for _, on := range []byte{1, 0} {
+		select {
+		case v := <-set:
+			if v.Type != State || v.Data[0] != on {
+				t.Errorf("lamp set to %+v, want %d", v, on)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("lamp not set")
+		}
 	}
 
 	cancel()
@@ -135,19 +141,25 @@ func TestRunSendsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	conn, err := Dial(t.Context(), listener.LocalAddr().String(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	good := &Node{Identity: Identity{1, 1, 1}}
-	if err := conn.Run(ended, nil, good); !errors.Is(err, context.Canceled) {
-		t.Errorf("with a context that has ended: %v", err)
-	}
-	if err := conn.Run(t.Context(), nil, good, &Node{}); err == nil {
-		t.Error("accepted a node without an identity")
+	for name, run := range map[string]func(*Conn) error{
+		"ended context": func(c *Conn) error { return c.Run(ended, nil, good) },
+		"no identity":   func(c *Conn) error { return c.Run(t.Context(), nil, good, &Node{}) },
+		"same twice":    func(c *Conn) error { return c.Run(t.Context(), nil, good, good) },
+		"full router":   func(c *Conn) error { return (&Router{active: maxLinks}).Bridge(t.Context(), c) },
+	} {
+		conn, err := Dial(t.Context(), listener.LocalAddr().String(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := run(conn); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := conn.WaitNode(t.Context(), good.Identity); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s: connection left open: %v", name, err)
+		}
 	}
 	if err := listener.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatal(err)
@@ -168,7 +180,7 @@ func TestDialAddsPort(t *testing.T) {
 			t.Errorf("%s: %v", address, err)
 			continue
 		}
-		if got := conn.conn.RemoteAddr().String(); got != want {
+		if got := conn.conn.(net.Conn).RemoteAddr().String(); got != want {
 			t.Errorf("%s became %s, want %s", address, got, want)
 		}
 		if err := conn.Close(); err != nil {

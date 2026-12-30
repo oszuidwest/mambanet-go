@@ -222,6 +222,7 @@ func (r Range) parseLimits(b []byte, limits ...*float64) ([]byte, error) {
 type Object struct {
 	Description string // at most 32 bytes
 	Frequency   byte   // how often changes are wanted: 0 is never, 1 at once, 2 to 7 slower
+	Event       bool   // every enabled change is an operation, see Node.UpdateSensor
 	Sensor      Range
 	Actuator    Range
 }

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-// Package mambanet implements MambaNet, an open protocol by D&R to control studio
-// equipment.
+// Package mambanet implements D&R's MambaNet control protocol for studio equipment.
 //
-// Everything on a MambaNet network is a [Node]: a piece of equipment, a part of it or
-// a program. A node has objects, such as a button, a fader or a display. The sensor of
-// an object is a value that goes to the network, its actuator a value that comes from
-// the network. An address server gives the nodes their addresses, and an engine links
-// their objects to each other or to functions. The D&R Axum mixing console has both.
+// A [Node] has objects with sensors, actuators or both. Any node can query or
+// command another. An engine links them by responding to sensor changes.
+// An [AddressServer] assigns addresses and a [Router] joins network links.
 //
-// A Node does not depend on how its messages travel. [Conn] keeps nodes on a network
-// over UDP. For anything else, send what Node.Tick and Node.Handle return yourself, and
-// use [Decoder] to find the messages in the bytes that come in.
+// [Conn.Run] serves nodes over UDP, TCP, Unix sockets, byte streams and,
+// on Linux, Ethernet. Use UDP and a fixed local port with an
+// Axum. A broken TCP connection can stop the console's gateway.
+//
+// For manual operation use [Node.Tick], [Node.Handle] and one [Decoder]
+// per byte stream. [ParseMessage] reads a single complete frame.
 package mambanet

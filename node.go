@@ -3,6 +3,7 @@
 package mambanet
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync"
@@ -32,32 +33,53 @@ const (
 // The Axum remembers the objects of a product. Change Firmware when you change
 // Objects, or it goes on with the old ones.
 type Node struct {
-	Identity    Identity
-	Parent      Identity // the device this node is part of, if any
-	Description string   // at most 64 bytes
-	Name        string   // others can change it, see CurrentName; at most 32 bytes
-	Firmware    byte     // major version
-	Objects     []Object
+	Identity                Identity
+	Parent                  Identity // the device this node is part of, if any
+	Description             string   // at most 64 bytes
+	Name                    string   // others can change it, see CurrentName; at most 32 bytes
+	Hardware, HardwareMinor byte
+	Firmware, FirmwareMinor byte
+	FPGA, FPGAMinor         byte
+	Engine                  bool           // announce as an engine every second
+	Server                  *AddressServer // optional, only one per network
+	Objects                 []Object
 
 	// OnActuator is called for every value that is set in an object. The
 	// value has the type and size of the actuator. OnActuator may call the methods of
-	// the node, but nothing is received until it returns.
+	// the node, including requests during Run.
 	OnActuator func(number uint16, v Value)
 
-	mu        sync.Mutex
-	address   uint32
-	engine    uint32
-	valid     bool
-	next      time.Time // when the next address message is due
-	name      *string   // set by others
-	frequency map[uint16]byte
-	actuators map[uint16]Value
+	// OnSensor receives changes addressed to this node or broadcast.
+	OnSensor func(from uint32, number uint16, v Value)
+	// OnTime receives nonzero clock settings for object 17.
+	OnTime func(time.Time)
+
+	mu          sync.Mutex
+	conn        *Conn
+	pending     map[uint32]*request
+	lastID      uint32
+	service     bool
+	sensors     map[uint16]reading
+	clockOffset int64
+	address     uint32
+	engine      uint32
+	valid       bool
+	next        time.Time // when the next address message is due
+	name        *string   // set by others
+	frequency   map[uint16]byte
+	actuators   map[uint16]Value
 }
 
 // Validate checks the exported fields. Conn.Run does this before it sends anything.
 func (n *Node) Validate() error {
+	if n == nil {
+		return errors.New("mambanet: nil node")
+	}
 	if !n.Identity.valid() {
 		return fmt.Errorf("mambanet: identity %v has a zero in it", n.Identity)
+	}
+	if n.Parent != (Identity{}) && !n.Parent.valid() {
+		return errors.New("mambanet: incomplete parent identity")
 	}
 	if most := 1<<16 - FirstObject; len(n.Objects) > most {
 		return fmt.Errorf("mambanet: %d objects, at most %d are possible", len(n.Objects), most)
@@ -97,7 +119,7 @@ func (n *Node) currentName() string {
 }
 
 // Frequency returns how often others want to hear about changes of an object,
-// see Object.Frequency. The node does not enforce it.
+// see Object.Frequency.
 func (n *Node) Frequency(number uint16) byte {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -120,18 +142,44 @@ func (n *Node) currentFrequency(number uint16) byte {
 func (n *Node) Reset() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.address, n.engine, n.valid, n.next, n.actuators = 0, 0, false, time.Time{}, nil
+	n.reset()
 }
 
-// Tick returns the address message that a node sends now and then, or nothing if it
-// is not due yet. Call it about once a second.
+func (n *Node) attach(c *Conn) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.conn != nil {
+		return false
+	}
+	n.conn = c
+	n.reset()
+	return true
+}
+
+func (n *Node) detach(c *Conn) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.conn == c {
+		n.conn = nil
+		n.reset()
+	}
+}
+
+func (n *Node) reset() {
+	n.cancelRequests()
+	n.address, n.engine, n.valid, n.next, n.actuators = 0, 0, false, time.Time{}, nil
+	n.sensors = nil
+}
+
+// Tick advances the 50 ms sensor timer and returns due announcements and changes.
 func (n *Node) Tick(now time.Time) []Message {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if now.Before(n.next) {
-		return nil
+	var out []Message
+	if !now.Before(n.next) {
+		out = n.announce(now)
 	}
-	return n.announce(now)
+	return n.flush(now, out)
 }
 
 // announce tells the address, or asks for one. It never does so with a zero in the
@@ -140,11 +188,23 @@ func (n *Node) announce(now time.Time) []Message {
 	if !n.Identity.valid() {
 		return nil
 	}
+	if n.Server != nil {
+		n.address, n.valid = ServerAddress, true
+	}
 	a := AddressMessage{Identity: n.Identity, Action: AddressInfo, Address: n.address, Engine: n.engine}
 	n.next = now.Add(askEvery)
+	if n.Engine {
+		a.Services |= ServiceEngine
+	}
+	if n.Server != nil {
+		a.Services |= ServiceServer
+	}
 	if n.valid {
-		a.Services = ServiceValid
+		a.Services |= ServiceValid
 		n.next = now.Add(announceEvery)
+		if n.Engine {
+			n.next = now.Add(time.Second)
+		}
 	}
 	return []Message{{To: Broadcast, From: n.address, Type: TypeAddress, Data: a.bytes()}}
 }
@@ -153,11 +213,15 @@ func (n *Node) announce(now time.Time) []Message {
 // It ignores messages for other nodes. An error means that the message was damaged
 // or made no sense; the node just goes on.
 func (n *Node) Handle(m Message, now time.Time) ([]Message, error) {
+	return n.handle(m, now, func(f func()) { f() })
+}
+
+func (n *Node) handle(m Message, now time.Time, post func(func())) ([]Message, error) {
 	switch m.Type {
 	case TypeAddress:
 		return n.handleAddress(m, now)
 	case TypeObject:
-		return n.handleObject(m, now)
+		return n.handleObject(m, now, post)
 	}
 	return nil, nil
 }
@@ -167,14 +231,24 @@ func (n *Node) handleAddress(m Message, now time.Time) ([]Message, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !a.usable() {
+		return nil, errors.New("mambanet: invalid address message")
+	}
+	if a.Action == AddressInfo && n.Server != nil && a.Identity != n.Identity {
+		return n.Server.handle(a, now)
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	switch {
-	case a.Action == AddressPing && n.pinged(a):
+	case a.Action == AddressPing && (m.To == Broadcast || m.To == n.address) && n.pinged(a):
+		if !n.valid && now.Before(n.next) {
+			return nil, nil
+		}
 		return n.announce(now), nil
-	case a.Action == AddressAssign && a.Identity == n.Identity:
-		if a.Address >= Broadcast || a.Engine >= Broadcast {
-			return nil, errors.New("mambanet: assigned address is out of range")
+	case a.Action == AddressAssign && a.Identity == n.Identity && n.Server == nil:
+		if a.Address != n.address || a.Services&ServiceValid == 0 {
+			n.cancelRequests()
+			n.sensors = nil
 		}
 		n.address, n.engine = a.Address, a.Engine
 		n.valid = a.Services&ServiceValid != 0 && a.Address != 0
@@ -193,24 +267,49 @@ func (n *Node) pinged(a AddressMessage) bool {
 		(a.Engine == 0 || a.Engine == n.engine)
 }
 
-func (n *Node) handleObject(m Message, now time.Time) ([]Message, error) {
+func (n *Node) handleObject(m Message, now time.Time, post func(func())) ([]Message, error) {
 	n.mu.Lock()
-	if m.Ack || !n.valid || m.From == n.address || (m.To != n.address && m.To != Broadcast) {
+	if !n.valid || m.From == n.address || (m.To != n.address && m.To != Broadcast) {
 		n.mu.Unlock()
 		return nil, nil
 	}
 	from := n.address
 	o, err := ParseObject(m.Data)
-	if err != nil || o.Type == Error {
+	if err == nil && m.Ack && m.To == n.address {
+		n.ack(m, o)
+	}
+	if err != nil || m.Ack || o.Type == Error {
 		n.mu.Unlock()
 		return nil, err
 	}
 	action, value := n.answer(o, now)
 	n.mu.Unlock()
 
-	if object := n.object(o.Number); object != nil && o.Action == SetActuator && value.Type != Error && n.OnActuator != nil {
-		n.OnActuator(o.Number, object.Actuator.resize(o.Value))
+	if o.Action == SetActuator && value.Type != Error {
+		o.Value = Value{value.Type, bytes.Clone(value.Data)}
+		n.notifyActuator(o, post)
 	}
+	if o.Action == SensorChanged && n.OnSensor != nil {
+		v := o.Value
+		v.Data = append([]byte(nil), v.Data...)
+		post(func() { n.OnSensor(m.From, o.Number, v) })
+		if m.ID != 0 {
+			action, value = SensorResponse, o.Value
+		}
+	}
+	return objectReply(m, from, o, action, value)
+}
+
+func (n *Node) notifyActuator(o ObjectMessage, post func(func())) {
+	if n.object(o.Number) != nil && n.OnActuator != nil {
+		post(func() { n.OnActuator(o.Number, o.Value) })
+	}
+	if o.Number == 17 && o.bits() != 0 && n.OnTime != nil {
+		post(func() { n.OnTime(time.Unix(int64(o.bits()), 0)) })
+	}
+}
+
+func objectReply(m Message, from uint32, o ObjectMessage, action ObjectAction, value Value) ([]Message, error) {
 	set := o.Action == SetActuator || o.Action == SetFrequency
 	if action == noReply || (set && m.ID == 0 && value.Type != Error) {
 		return nil, nil
@@ -245,7 +344,7 @@ func (n *Node) answer(o ObjectMessage, now time.Time) (ObjectAction, Value) {
 	case GetActuator:
 		return ActuatorResponse, n.actuator(o.Number, now)
 	case SetActuator:
-		return ActuatorResponse, n.setActuator(o)
+		return ActuatorResponse, n.setActuator(o, now)
 	}
 	return noReply, Value{}
 }
@@ -275,6 +374,10 @@ func (n *Node) setFrequency(o ObjectMessage) Value {
 			n.frequency = make(map[uint16]byte)
 		}
 		n.frequency[o.Number] = o.Data[0]
+		if r, ok := n.sensors[o.Number]; ok && o.Data[0] == 0 {
+			r.pending = false
+			n.sensors[o.Number] = r
+		}
 	}
 	return n.frequencyValue(o.Number)
 }
@@ -292,11 +395,12 @@ func (n *Node) sensor(number uint16) Value {
 		return UintValue(uint32(n.Identity.Product), 2)
 	case 4:
 		return UintValue(uint32(n.Identity.Unique), 2)
-	case 7:
-		return UintValue(uint32(n.Firmware), 1)
+	case 5, 6, 7, 8, 9, 10:
+		versions := [...]byte{n.Hardware, n.HardwareMinor, n.Firmware, n.FirmwareMinor, n.FPGA, n.FPGAMinor}
+		return UintValue(uint32(versions[number-5]), 1)
 	case 11: // major version of the protocol, the minor version is object 12
 		return UintValue(1, 1)
-	case 5, 6, 8, 9, 10, 12: // versions of hardware and firmware that we do not have
+	case 12:
 		return UintValue(0, 1)
 	case 13:
 		return UintValue(uint32(len(n.Objects)), 2)
@@ -308,9 +412,15 @@ func (n *Node) sensor(number uint16) Value {
 			byte(p.Unique >> 8), byte(p.Unique),
 		}}
 	case 16: // service request: somebody pressed the button that shows which device this is
+		if n.service {
+			return StateValue(1, 1)
+		}
 		return StateValue(0, 1)
 	}
 	if n.object(number) != nil {
+		if r, ok := n.sensors[number]; ok {
+			return r.value
+		}
 		// libmbn answers with the last value, or 0. The Axum engine treats that
 		// answer as an operation, so a node that just started would turn the
 		// monitor speakers down. An error does no harm.
@@ -327,7 +437,7 @@ func (n *Node) actuator(number uint16, now time.Time) Value {
 	case 14:
 		return UintValue(n.engine, 4)
 	case 17:
-		return UintValue(uint32(now.Unix()), 4)
+		return UintValue(uint32(now.Unix()+n.clockOffset), 4)
 	}
 	object := n.object(number)
 	if object == nil {
@@ -344,7 +454,7 @@ func (n *Node) actuator(number uint16, now time.Time) Value {
 
 // setActuator stores a value and returns the acknowledgement. Like libmbn it checks
 // the type, not the range.
-func (n *Node) setActuator(o ObjectMessage) Value {
+func (n *Node) setActuator(o ObjectMessage, now time.Time) Value {
 	object := n.object(o.Number)
 	switch {
 	case o.Number == 1 && o.Type == Octets && len(o.Data) <= 32:
@@ -357,24 +467,39 @@ func (n *Node) setActuator(o ObjectMessage) Value {
 		}
 		n.engine = engine
 	case o.Number == 17 && o.Type == Uint && len(o.Data) == 4:
-		// The network tells the time. There is no clock here to set.
+		// Keep the clock local to this node.
+		if o.bits() != 0 {
+			n.clockOffset = int64(o.bits()) - now.Unix()
+		}
 	case object != nil && object.Actuator.Type != NoData && object.Actuator.Type == o.Type:
 		if n.actuators == nil {
 			n.actuators = make(map[uint16]Value)
 		}
 		n.actuators[o.Number] = object.Actuator.resize(o.Value)
+		return n.actuators[o.Number]
 	default:
 		return ErrorValue("Not implemented")
 	}
 	return o.Value
 }
 
-// SensorMessage returns the message that tells the network about an operation on an
-// object, for example that a button is pressed. It goes to the engine, or to
-// everyone as long as the engine is not known.
+// SetServiceRequest changes the local service button, standard sensor 16.
+func (n *Node) SetServiceRequest(active bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.service = active
+}
+
+// SensorMessage only builds a frame. Use UpdateSensor to apply the frequency
+// and remember a reading. Changes go to the default engine or to everyone
+// if the node has no default engine.
 func (n *Node) SensorMessage(number uint16, v Value) (Message, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	return n.sensorMessage(number, v)
+}
+
+func (n *Node) sensorMessage(number uint16, v Value) (Message, error) {
 	if !n.valid {
 		return Message{}, ErrNoAddress
 	}
