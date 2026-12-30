@@ -28,53 +28,53 @@ type table[T any] struct {
 	byID   map[Identity]uint32
 }
 
-func (t *table[T]) remove(addr uint32) reservation[T] {
-	entry := t.byAddr[addr]
+func (t *table[T]) remove(addr uint32) AddressMessage {
+	entry := t.byAddr[addr].AddressMessage
 	delete(t.byID, entry.Identity)
 	delete(t.byAddr, addr)
 	return entry
 }
 
-// learn reports who had to leave the address and then who has it now. A zero
-// address means absent. The caller holds its lock throughout the update.
-func (t *table[T]) learn(a AddressMessage, peer T, now time.Time, change func(reservation[T], reservation[T])) {
+// learn forgets who has been silent for too long and adds a valid announcement.
+// change hears who left an address before it hears who has it now. An address of
+// zero means absent, also on both sides. The caller holds its lock throughout.
+func (t *table[T]) learn(a AddressMessage, peer T, now time.Time, change func(old, next AddressMessage)) {
+	for addr, entry := range t.byAddr {
+		if !now.Before(entry.until) {
+			change(t.remove(addr), AddressMessage{})
+		}
+	}
 	if a.Action != AddressInfo || !a.usable() {
 		return
 	}
-	prev := t.byID[a.Identity]
+	old := t.remove(t.byID[a.Identity])
 	if a.Services&ServiceValid == 0 {
-		if prev != 0 {
-			change(t.remove(prev), reservation[T]{})
-		}
+		change(old, AddressMessage{})
+		return
+	}
+	change(t.remove(a.Address), AddressMessage{})
+	if len(t.byAddr) >= maxNodes {
 		return
 	}
 	if t.byAddr == nil {
 		t.byAddr = make(map[uint32]reservation[T])
 		t.byID = make(map[Identity]uint32)
 	}
-	old := t.remove(prev)
-	if other := t.remove(a.Address); other.Address != 0 {
-		change(other, reservation[T]{})
-	}
-	if len(t.byAddr) >= maxNodes {
-		return
-	}
 	ttl := nodeTimeout
 	if a.Services&ServiceEngine != 0 {
 		ttl = engineTimeout
 	}
-	next := reservation[T]{a, peer, now.Add(ttl)}
-	t.byAddr[a.Address] = next
+	t.byAddr[a.Address] = reservation[T]{a, peer, now.Add(ttl)}
 	t.byID[a.Identity] = a.Address
-	change(old, next)
+	change(old, a)
 }
 
-func (t *table[T]) expire(now time.Time, lost func(reservation[T])) {
-	for addr, entry := range t.byAddr {
-		if !now.Before(entry.until) {
-			lost(t.remove(addr))
-		}
+// route returns the peer that leads to addr, or the zero peer if nobody knows.
+func (t *table[T]) route(addr uint32, now time.Time) (peer T) {
+	if entry := t.byAddr[addr]; now.Before(entry.until) {
+		peer = entry.peer
 	}
+	return peer
 }
 
 // Nodes returns a snapshot of the latest valid announcements, keyed by address.
@@ -125,19 +125,14 @@ func (c *Conn) Ping(addr uint32) error {
 func (c *Conn) discover(a AddressMessage, now time.Time, post func(func())) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	change := func(old, next reservation[struct{}]) {
-		if old.AddressMessage == next.AddressMessage {
+	c.nodes.learn(a, struct{}{}, now, func(old, next AddressMessage) {
+		if old == next {
 			return
 		}
 		close(c.changed)
 		c.changed = make(chan struct{})
 		if c.OnNodeChange != nil {
-			post(func() { c.OnNodeChange(old.AddressMessage, next.AddressMessage) })
+			post(func() { c.OnNodeChange(old, next) })
 		}
-	}
-	if a.valid() {
-		c.nodes.learn(a, struct{}{}, now, change)
-	} else {
-		c.nodes.expire(now, func(old reservation[struct{}]) { change(old, reservation[struct{}]{}) })
-	}
+	})
 }

@@ -25,10 +25,9 @@ type Router struct {
 }
 
 type peer struct {
-	out       chan Message
-	done      chan struct{}
-	last      time.Time
-	permanent bool
+	out  chan []byte
+	done chan struct{}
+	idle *time.Timer // drops a silent client; nil for a permanent link
 }
 
 // Count closing clients too. A flood of short connections must not
@@ -42,7 +41,15 @@ func (r *Router) join(permanent bool) *peer {
 	if r.peers == nil {
 		r.peers = make(map[*peer]bool)
 	}
-	p := &peer{out: make(chan Message, queueSize), done: make(chan struct{}), last: time.Now(), permanent: permanent}
+	p := &peer{out: make(chan []byte, queueSize), done: make(chan struct{})}
+	if !permanent {
+		// Without nodes it stays: its node may be asking for a new address.
+		p.idle = time.AfterFunc(nodeTimeout, func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.drop(p)
+		})
+	}
 	r.peers[p] = true
 	r.active++
 	return p
@@ -61,6 +68,9 @@ func (r *Router) drop(p *peer) {
 	}
 	delete(r.peers, p)
 	close(p.done)
+	if p.idle != nil {
+		p.idle.Stop()
+	}
 	for addr, route := range r.routes.byAddr {
 		if route.peer == p {
 			r.routes.remove(addr)
@@ -68,88 +78,70 @@ func (r *Router) drop(p *peer) {
 	}
 }
 
-// expire forgets nodes and clients that are silent. A client without nodes stays:
-// its node may be asking for a new address.
-func (r *Router) expire(now time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.routes.expire(now, func(reservation[*peer]) {})
-	for p := range r.peers {
-		if !p.permanent && now.Sub(p.last) >= nodeTimeout {
-			r.drop(p)
-		}
-	}
-}
-
-func (r *Router) sweep(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			r.expire(now)
-		}
-	}
-}
-
+// forward passes on a message that came in from src and was valid.
 func (r *Router) forward(src *peer, m Message) {
+	b, err := m.MarshalBinary()
+	if err != nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.peers[src] {
 		return
 	}
-	src.last = time.Now()
+	if src.idle != nil {
+		src.idle.Reset(nodeTimeout)
+	}
+	now := time.Now()
 	if m.Type == TypeAddress {
 		a, _ := ParseAddress(m.Data)
-		r.routes.learn(a, src, src.last, func(reservation[*peer], reservation[*peer]) {})
+		r.routes.learn(a, src, now, func(_, _ AddressMessage) {})
 	}
-	if dest := r.routes.byAddr[m.To].peer; dest != nil {
+	if dest := r.routes.route(m.To, now); dest != nil {
 		if dest != src {
-			r.enqueue(dest, m)
+			r.enqueue(dest, b)
 		}
 		return
 	}
 	// Flood unknown destinations as well as broadcasts.
 	for p := range r.peers {
 		if p != src {
-			r.enqueue(p, m)
+			r.enqueue(p, b)
 		}
 	}
 }
 
 // enqueue drops a link that is a whole queue behind. Waiting for it would delay the others.
-func (r *Router) enqueue(p *peer, m Message) {
+func (r *Router) enqueue(p *peer, b []byte) {
 	select {
-	case p.out <- m:
+	case p.out <- b:
 	default:
 		r.drop(p)
 	}
 }
 
-func (p *peer) write(ctx context.Context, send func(Message) error) error {
+func (p *peer) write(ctx context.Context, send func([]byte) error) error {
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-p.done:
 			return net.ErrClosed
-		case m := <-p.out:
-			if err := send(m); err != nil {
+		case b := <-p.out:
+			if err := send(b); err != nil {
 				return err
 			}
 		}
 	}
 }
 
-// attend serves one listener, socket or link: it runs accept, forgets silent nodes
-// meanwhile and closes c at the end.
-func (r *Router) attend(ctx context.Context, c io.Closer, accept func(context.Context, *sync.WaitGroup) error) error {
+// attend runs accept until ctx ends or accept fails. It closes c, which ends accept,
+// and waits for everything that accept started.
+func attend(ctx context.Context, c io.Closer, accept func(context.Context, *sync.WaitGroup) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	wg.Go(func() { r.sweep(ctx); _ = c.Close() })
+	wg.Go(func() { <-ctx.Done(); _ = c.Close() })
 	cancel(accept(ctx, &wg))
 	return context.Cause(ctx)
 }
@@ -157,7 +149,7 @@ func (r *Router) attend(ctx context.Context, c io.Closer, accept func(context.Co
 // Serve accepts TCP or Unix stream clients. It owns the listener and
 // closes all accepted connections when ctx ends or Accept fails.
 func (r *Router) Serve(ctx context.Context, l net.Listener) error {
-	return r.attend(ctx, l, func(ctx context.Context, wg *sync.WaitGroup) error {
+	return attend(ctx, l, func(ctx context.Context, wg *sync.WaitGroup) error {
 		for {
 			rw, err := l.Accept()
 			if err != nil {
@@ -179,32 +171,27 @@ func (r *Router) Bridge(ctx context.Context, c *Conn) error {
 	if !c.used.CompareAndSwap(false, true) {
 		return errors.New("mambanet: connection is already in use")
 	}
-	return r.attend(ctx, c, func(ctx context.Context, _ *sync.WaitGroup) error {
-		p := r.join(true)
-		if p == nil {
-			return errors.New("mambanet: router is full")
-		}
-		return r.bridge(ctx, p, c)
-	})
+	p := r.join(true)
+	if p == nil {
+		_ = c.Close()
+		return errors.New("mambanet: router is full")
+	}
+	return r.bridge(ctx, p, c)
 }
 
 func (r *Router) bridge(ctx context.Context, p *peer, c *Conn) error {
 	defer r.leave(p)
 	ctx, cancel := context.WithCancelCause(ctx)
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		cancel(p.write(ctx, func(m Message) error { return c.send(ctx, m) }))
-	}()
+	context.AfterFunc(ctx, func() { _ = c.Close() })
+	var wg sync.WaitGroup
+	wg.Go(func() { cancel(p.write(ctx, func(b []byte) error { return c.write(ctx, b) })) })
 	cancel(c.read(func(m Message) error {
 		if m.validate() == nil {
 			r.forward(p, m)
 		}
 		return ctx.Err()
 	}))
-	<-done
+	wg.Wait()
 	_ = c.Close()
 	return context.Cause(ctx)
 }
@@ -212,7 +199,7 @@ func (r *Router) bridge(ctx context.Context, p *peer, c *Conn) error {
 // ServeUDP owns the socket. Each source address and port is a separate
 // client. Only complete, valid messages can register or refresh one.
 func (r *Router) ServeUDP(ctx context.Context, s *net.UDPConn) error {
-	return r.attend(ctx, s, func(ctx context.Context, wg *sync.WaitGroup) error {
+	return attend(ctx, s, func(ctx context.Context, wg *sync.WaitGroup) error {
 		clients := make(map[netip.AddrPort]*peer)
 		var mu sync.Mutex
 		client := func(addr netip.AddrPort) *peer {
@@ -228,11 +215,8 @@ func (r *Router) ServeUDP(ctx context.Context, s *net.UDPConn) error {
 			clients[addr] = p
 			wg.Go(func() {
 				defer r.leave(p)
-				_ = p.write(ctx, func(m Message) error {
-					b, err := m.MarshalBinary()
-					if err == nil {
-						_, err = s.WriteToUDPAddrPort(b, addr)
-					}
+				_ = p.write(ctx, func(b []byte) error {
+					_, err := s.WriteToUDPAddrPort(b, addr)
 					return err
 				})
 				mu.Lock()

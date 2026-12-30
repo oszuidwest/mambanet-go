@@ -61,6 +61,7 @@ func (s *AddressServer) handle(a AddressMessage, now time.Time) ([]Message, erro
 	if err := s.init(); err != nil {
 		return nil, err
 	}
+	a.Action = AddressAssign
 	id := a.Identity
 	old, known := s.assigned[id]
 	valid := a.Services&ServiceValid != 0
@@ -88,7 +89,6 @@ func (s *AddressServer) handle(a AddressMessage, now time.Time) ([]Message, erro
 	if !known && len(s.assigned) >= maxNodes {
 		return nil, nil
 	}
-	a.Action = AddressAssign
 	if a != old {
 		if s.Store != nil {
 			if err := s.Store.Save(a); err != nil {
@@ -106,6 +106,5 @@ func (s *AddressServer) handle(a AddressMessage, now time.Time) ([]Message, erro
 }
 
 func assignment(a AddressMessage) []Message {
-	a.Action = AddressAssign
 	return []Message{{From: ServerAddress, To: Broadcast, Type: TypeAddress, Data: a.bytes()}}
 }

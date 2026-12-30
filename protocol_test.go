@@ -3,6 +3,7 @@
 package mambanet
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -11,37 +12,37 @@ import (
 	"io"
 	"net"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
 
 func readMessage(t *testing.T, r io.Reader) Message {
 	t.Helper()
-	var b [maxFrame]byte
-	if _, err := io.ReadFull(r, b[:15]); err != nil {
+	// One byte at a time, so that the rest stays for the next call.
+	b, err := bufio.NewReader(iotest.OneByteReader(r)).ReadBytes(0xff)
+	if err != nil {
 		t.Fatal(err)
 	}
-	end := overhead + int(b[14])
-	if end > len(b) {
-		t.Fatalf("oversized message length %d", end)
-	}
-	if _, err := io.ReadFull(r, b[15:end]); err != nil {
-		t.Fatal(err)
-	}
-	m, err := ParseMessage(b[:end])
+	m, err := ParseMessage(b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return m
 }
 
+// wiredNode returns a node that has an address and a link, and the other end of it.
+func wiredNode(t *testing.T) (*Node, net.Conn) {
+	l, r := net.Pipe()
+	n := testNode()
+	n.conn = NewStream(l)
+	t.Cleanup(func() { _ = n.conn.Close(); _ = r.Close() })
+	return n, r
+}
+
 func TestRequestRetryAndTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l, r := net.Pipe()
-		defer r.Close()
-		n := testNode()
-		n.conn = NewStream(l)
-		defer n.conn.Close()
+		n, r := wiredNode(t)
 		end := make(chan error, 1)
 		began := time.Now()
 		go func() { _, err := n.GetSensor(t.Context(), 2, 7); end <- err }()
@@ -69,11 +70,7 @@ func TestRequestRetryAndTimeout(t *testing.T) {
 
 func TestRequestMatchesPeerObjectActionAndID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l, r := net.Pipe()
-		defer r.Close()
-		n := testNode()
-		n.conn = NewStream(l)
-		defer n.conn.Close()
+		n, r := wiredNode(t)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		type result struct {
@@ -126,11 +123,7 @@ func TestRequestMatchesPeerObjectActionAndID(t *testing.T) {
 // Two writes to one object: the first must not come back after the second.
 func TestNewWriteReplacesOldOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l, r := net.Pipe()
-		defer r.Close()
-		n := testNode()
-		n.conn = NewStream(l)
-		defer n.conn.Close()
+		n, r := wiredNode(t)
 		done := make(chan error, 2)
 		var last Message
 		for i := range uint32(2) {
@@ -172,18 +165,13 @@ func TestEndedRequestStaysOffTheLink(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				l, r := net.Pipe()
-				defer r.Close()
-				n := testNode()
-				c := NewStream(l)
-				n.conn = c
-				defer c.Close()
+				n, r := wiredNode(t)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				done := make(chan error, 1)
 				go func() { _, err := n.SetActuator(ctx, 2, 1024, StateValue(1, 1)); done <- err }()
 				first := readMessage(t, r)
-				go c.Ping(Broadcast)
+				go n.conn.Ping(Broadcast)
 				time.Sleep(1100 * time.Millisecond) // the repeat now waits behind the ping
 				stop(n, first, cancel)
 				if err := <-done; (err == nil) != (name == "reply") {
@@ -192,7 +180,7 @@ func TestEndedRequestStaysOffTheLink(t *testing.T) {
 				if m := readMessage(t, r); m.Type != TypeAddress {
 					t.Fatalf("got %+v instead of the ping", m)
 				}
-				go c.Ping(Broadcast)
+				go n.conn.Ping(Broadcast)
 				if m := readMessage(t, r); m.Type != TypeAddress {
 					t.Fatalf("sent an ended request %+v", m)
 				}
@@ -502,11 +490,7 @@ func TestAddressServer(t *testing.T) {
 func TestSensorReportingIntervals(t *testing.T) {
 	for f, skip := range map[byte]int{2: 1, 3: 2, 4: 4, 5: 20, 6: 100, 7: 200} {
 		t.Run(fmt.Sprint(f), func(t *testing.T) {
-			n := testNode()
-			l, r := net.Pipe()
-			defer r.Close()
-			n.conn = NewStream(l)
-			defer n.conn.Close()
+			n, _ := wiredNode(t)
 			n.Objects[80].Frequency = f
 			n.next = start.Add(time.Minute)
 			update := func(v uint32) {
@@ -580,11 +564,7 @@ func TestEngineAndStandardObjects(t *testing.T) {
 
 func TestEncoderSendsRepeatedStepsAndNeverReplays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l, r := net.Pipe()
-		defer r.Close()
-		n := testNode()
-		n.conn = NewStream(l)
-		defer n.conn.Close()
+		n, r := wiredNode(t)
 		n.Objects[8].Event = true
 		n.Objects[8].Frequency = 7
 		steps := []int32{1, 1, -1, -1, 1}

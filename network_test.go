@@ -212,51 +212,65 @@ func TestHalfCloseAndDrain(t *testing.T) {
 }
 
 func TestRouterLearnsForgetsAndIsolatesSlowPeer(t *testing.T) {
-	var r Router
-	src, slow, fast, bus := r.join(false), r.join(false), r.join(false), r.join(true)
-	announce := func(id uint16, valid byte) {
-		a := AddressMessage{Identity: Identity{1, 1, id}, Address: uint32(id), Services: valid}
-		r.forward(fast, Message{From: a.Address, To: Broadcast, Data: a.bytes()})
-	}
-	announce(3, ServiceValid)
-	announce(4, ServiceValid)
-	if len(bus.out) != 2 || len(src.out) != 2 || len(fast.out) != 0 {
-		t.Fatal("wrong announcement forwarding")
-	}
-	for range 2 {
-		<-src.out
-		<-bus.out
-	}
-	r.forward(src, Message{To: 3, Type: 42})
-	if len(fast.out) != 1 || len(slow.out) != 2 || len(bus.out) != 0 {
-		t.Fatal("known address flooded")
-	}
-	<-fast.out
-	for i := range queueSize + 1 {
-		r.forward(src, Message{To: Broadcast, Type: 42, ID: uint32(i)})
-		if len(fast.out) != 1 || len(bus.out) != 1 {
-			t.Fatalf("broadcast %d did not reach healthy peers", i)
+	synctest.Test(t, func(t *testing.T) {
+		var r Router
+		src, slow, fast, link := r.join(false), r.join(false), r.join(false), r.join(true)
+		joined := func(p *peer) bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return r.peers[p]
+		}
+		announce := func(id uint16, valid byte) {
+			a := AddressMessage{Identity: Identity{1, 1, id}, Address: uint32(id), Services: valid}
+			r.forward(fast, Message{From: a.Address, To: Broadcast, Data: a.bytes()})
+		}
+		announce(3, ServiceValid)
+		announce(4, ServiceValid)
+		if len(link.out) != 2 || len(src.out) != 2 || len(fast.out) != 0 {
+			t.Fatal("wrong announcement forwarding")
+		}
+		for range 2 {
+			<-src.out
+			<-link.out
+		}
+		r.forward(src, Message{To: 3, Type: 42})
+		if len(fast.out) != 1 || len(slow.out) != 2 || len(link.out) != 0 {
+			t.Fatal("known address flooded")
 		}
 		<-fast.out
-		<-bus.out
-	}
-	if r.peers[slow] || !r.peers[fast] {
-		t.Fatal("slow client not isolated")
-	}
-	announce(3, 0)
-	announce(4, 0)
-	if !r.peers[fast] {
-		t.Fatal("dropped a client whose nodes ask for a new address")
-	}
-	announce(3, ServiceValid)
-	r.forward(src, Message{From: 3, To: Broadcast, Data: AddressMessage{Identity: Identity{1, 1, 3}, Address: 3, Services: ServiceValid}.bytes()})
-	if !r.peers[fast] {
-		t.Fatal("dropped a client whose node appeared on another link")
-	}
-	r.expire(src.last.Add(nodeTimeout))
-	if len(r.peers) != 1 || !r.peers[bus] {
-		t.Fatalf("silent client retained: %d peers", len(r.peers))
-	}
+		for i := range queueSize + 1 {
+			r.forward(src, Message{To: Broadcast, Type: 42, ID: uint32(i)})
+			if len(fast.out) != 1 || len(link.out) != 1 {
+				t.Fatalf("broadcast %d did not reach healthy peers", i)
+			}
+			<-fast.out
+			<-link.out
+		}
+		if joined(slow) || !joined(fast) {
+			t.Fatal("slow client not isolated")
+		}
+		announce(3, 0)
+		announce(4, 0)
+		if !joined(fast) {
+			t.Fatal("dropped a client whose nodes ask for a new address")
+		}
+		time.Sleep(nodeTimeout - time.Second)
+		announce(3, ServiceValid)
+		r.forward(link, Message{From: 3, To: Broadcast, Data: AddressMessage{Identity: Identity{1, 1, 3}, Address: 3, Services: ServiceValid}.bytes()})
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if joined(src) || !joined(fast) {
+			t.Fatal("a client goes when it is silent, not when its node appears on another link")
+		}
+		time.Sleep(nodeTimeout)
+		synctest.Wait()
+		if joined(fast) || !joined(link) {
+			t.Fatal("silent client retained, or a permanent link dropped")
+		}
+		if r.routes.route(3, time.Now()) != nil {
+			t.Fatal("route to a silent node retained")
+		}
+	})
 }
 
 // A burst must not cut off a link that keeps reading.

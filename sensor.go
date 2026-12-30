@@ -55,20 +55,15 @@ func (n *Node) UpdateSensor(number uint16, v Value) error {
 
 func (n *Node) flush(now time.Time, out []Message) []Message {
 	for number, r := range n.sensors {
-		if !r.pending {
+		f := n.currentFrequency(number) // never 0 while pending, see setFrequency
+		if !r.pending || f > 1 && now.Before(r.next) {
 			continue
 		}
-		f := n.currentFrequency(number)
-		if f > 1 && now.Before(r.next) {
+		m, err := n.sensorMessage(number, r.value)
+		if err != nil {
 			continue
 		}
-		if f != 0 {
-			m, err := n.sensorMessage(number, r.value)
-			if err != nil {
-				continue
-			}
-			out = append(out, m)
-		}
+		out = append(out, m)
 		skipped := [...]int{0, 0, 1, 2, 4, 20, 100, 200}
 		r.next = now.Add(time.Duration(skipped[f]+1) * 50 * time.Millisecond)
 		r.pending = false

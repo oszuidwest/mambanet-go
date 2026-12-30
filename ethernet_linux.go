@@ -42,7 +42,6 @@ type ethernetLink struct {
 	src    mac
 	mu     sync.Mutex
 	routes table[mac]
-	sweep  time.Time
 }
 
 func (l *ethernetLink) Close() error { return l.file.Close() }
@@ -89,12 +88,7 @@ func (l *ethernetLink) Read(buf []byte) (int, error) {
 		if m.Type == TypeAddress {
 			a, _ := ParseAddress(m.Data)
 			l.mu.Lock()
-			now := time.Now()
-			if !now.Before(l.sweep) {
-				l.routes.expire(now, func(reservation[mac]) {})
-				l.sweep = now.Add(time.Second)
-			}
-			l.routes.learn(a, src, now, func(reservation[mac], reservation[mac]) {})
+			l.routes.learn(a, src, time.Now(), func(_, _ AddressMessage) {})
 			l.mu.Unlock()
 		}
 		return copy(buf, data), nil
@@ -107,13 +101,9 @@ func (l *ethernetLink) Write(b []byte) (int, error) {
 		return 0, err
 	}
 	l.mu.Lock()
-	route := l.routes.byAddr[m.To]
+	dst := l.routes.route(m.To, time.Now())
 	l.mu.Unlock()
-	var dst mac
-	if time.Now().Before(route.until) {
-		dst = route.peer
-	}
-	if err := writeFrame(l.file, ethernetFrame(l.src, dst, b), true); err != nil {
+	if _, err := l.file.Write(ethernetFrame(l.src, dst, b)); err != nil {
 		return 0, err
 	}
 	return len(b), nil

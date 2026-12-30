@@ -2,17 +2,15 @@
 
 package mambanet
 
+import "slices"
+
 type mac [6]byte
 
 func ethernetFrame(src, dst mac, data []byte) []byte {
 	if dst == (mac{}) {
 		dst = mac{255, 255, 255, 255, 255, 255}
 	}
-	b := make([]byte, 0, 14+len(data))
-	b = append(b, dst[:]...)
-	b = append(b, src[:]...)
-	b = append(b, 0x88, 0x20)
-	return append(b, data...)
+	return slices.Concat(dst[:], src[:], []byte{0x88, 0x20}, data)
 }
 
 func ethernetPayload(b []byte) ([]byte, mac) {

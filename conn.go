@@ -197,7 +197,7 @@ func (c *Conn) write(ctx context.Context, b []byte) error {
 		return err
 	}
 	late := time.AfterFunc(writeTimeout, func() { _ = c.Close() })
-	err := writeFrame(c.conn, b, c.packet)
+	_, err := c.conn.Write(b)
 	inTime := late.Stop()
 	<-c.writing
 	if !inTime {
@@ -209,20 +209,6 @@ func (c *Conn) write(ctx context.Context, b []byte) error {
 	return err
 }
 
-func writeFrame(w io.Writer, b []byte, packet bool) error {
-	for len(b) > 0 {
-		n, err := w.Write(b)
-		if err != nil {
-			return err
-		}
-		if n <= 0 || n > len(b) || packet && n != len(b) {
-			return io.ErrShortWrite
-		}
-		b = b[n:]
-	}
-	return nil
-}
-
 // read has one decoder for the whole link. It starts again at each start byte.
 func (c *Conn) read(visit func(Message) error) error {
 	var d Decoder
@@ -232,10 +218,8 @@ func (c *Conn) read(visit func(Message) error) error {
 	}
 	buf := make([]byte, size)
 	for {
-		select {
-		case <-c.done:
-			return net.ErrClosed
-		default:
+		if err := c.ended(context.Background()); err != nil {
+			return err
 		}
 		n, err := c.conn.Read(buf)
 		for _, m := range d.Feed(buf[:n]) {
@@ -287,8 +271,7 @@ func (c *Conn) Run(ctx context.Context, received func(Message), nodes ...*Node) 
 func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	// This also interrupts a blocked read or write.
-	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
-	defer stop()
+	context.AfterFunc(ctx, func() { _ = c.Close() })
 	c.mu.Lock()
 	c.served, c.input = nodes, make(chan arrival, queueSize)
 	c.mu.Unlock()
@@ -331,8 +314,7 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
-	sweep := time.Now()
-	err := c.tick(ctx, nodes, sweep)
+	err := c.tick(ctx, nodes, time.Now())
 	for err == nil && ctx.Err() == nil {
 		if len(c.backlog) > 0 {
 			m := c.backlog[0]
@@ -356,10 +338,7 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 			}
 		case <-ticker.C:
 			now := time.Now()
-			if now.Sub(sweep) >= time.Second {
-				c.discover(AddressMessage{}, now, post)
-				sweep = now
-			}
+			c.discover(AddressMessage{}, now, post) // forgets silent nodes
 			err = c.tick(ctx, nodes, now)
 		}
 	}
@@ -397,9 +376,7 @@ func (c *Conn) dispatch(ctx context.Context, nodes []*Node, m Message, post func
 		if !a.usable() {
 			return nil
 		}
-		if a.Action == AddressInfo {
-			c.discover(a, now, post)
-		}
+		c.discover(a, now, post)
 	}
 	for _, n := range nodes {
 		out, err := n.handle(m, now, post)

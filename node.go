@@ -227,13 +227,10 @@ func (n *Node) handle(m Message, now time.Time, post func(func())) ([]Message, e
 }
 
 func (n *Node) handleAddress(m Message, now time.Time) ([]Message, error) {
-	a, err := ParseAddress(m.Data)
-	if err != nil {
+	if err := m.validate(); err != nil {
 		return nil, err
 	}
-	if !a.usable() {
-		return nil, errors.New("mambanet: invalid address message")
-	}
+	a, _ := ParseAddress(m.Data)
 	if a.Action == AddressInfo && n.Server != nil && a.Identity != n.Identity {
 		return n.Server.handle(a, now)
 	}
@@ -251,7 +248,7 @@ func (n *Node) handleAddress(m Message, now time.Time) ([]Message, error) {
 			n.sensors = nil
 		}
 		n.address, n.engine = a.Address, a.Engine
-		n.valid = a.Services&ServiceValid != 0 && a.Address != 0
+		n.valid = a.Services&ServiceValid != 0
 		return n.announce(now), nil
 	}
 	return nil, nil
@@ -290,8 +287,7 @@ func (n *Node) handleObject(m Message, now time.Time, post func(func())) ([]Mess
 		n.notifyActuator(o, post)
 	}
 	if o.Action == SensorChanged && n.OnSensor != nil {
-		v := o.Value
-		v.Data = append([]byte(nil), v.Data...)
+		v := Value{o.Type, bytes.Clone(o.Data)}
 		post(func() { n.OnSensor(m.From, o.Number, v) })
 		if m.ID != 0 {
 			action, value = SensorResponse, o.Value
