@@ -5,6 +5,7 @@ package mambanet
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -135,6 +136,12 @@ func TestNewWriteReplacesOldOne(t *testing.T) {
 		for i := range uint32(2) {
 			go func() { _, err := n.SetActuator(t.Context(), 2, 1024, StateValue(1-i, 1)); done <- err }()
 			last = readMessage(t, r)
+			// One that cannot go out at all must not stop the one before.
+			ended, cancel := context.WithCancel(t.Context())
+			cancel()
+			if _, err := n.SetActuator(ended, 2, 1024, StateValue(1, 1)); !errors.Is(err, context.Canceled) {
+				t.Fatalf("with a context that has ended: %v", err)
+			}
 		}
 		if err := <-done; !errors.Is(err, ErrReplaced) {
 			t.Fatalf("first write: %v", err)
@@ -238,6 +245,104 @@ func TestManyReadingsForLocalNodes(t *testing.T) {
 		}
 		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
+		}
+	})
+}
+
+// The loop of Run is held up by a slow link while a request for a local node waits.
+func TestEndedLocalRequestDoesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, r := net.Pipe()
+		defer r.Close()
+		c := NewStream(l)
+		set := 0
+		a := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{}}
+		b := &Node{Identity: Identity{1, 1, 2}, Objects: []Object{{Actuator: Range{Type: State, Size: 1, Max: 1}}}, OnActuator: func(uint16, Value) { set++ }}
+		done := make(chan error, 1)
+		go func() { done <- c.Run(t.Context(), nil, a, b) }()
+		for range 4 {
+			readMessage(t, r)
+		}
+		synctest.Wait()
+		address, _, _ := b.Address()
+		ping, err := Message{To: ServerAddress, Type: TypeAddress, Data: AddressMessage{Action: AddressPing}.bytes()}.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Write(ping); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), 1200*time.Millisecond)
+		defer cancel()
+		if _, err := a.SetActuator(ctx, address, FirstObject, StateValue(1, 1)); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		readMessage(t, r) // the answer to the ping
+		synctest.Wait()
+		if set != 0 {
+			t.Errorf("set %d times after the request had failed", set)
+		}
+		_, err = a.SetActuator(t.Context(), address, FirstObject, StateValue(1, 1))
+		synctest.Wait()
+		if err != nil || set != 1 {
+			t.Errorf("next request set it %d times: %v", set, err)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for range 50 {
+			if err := c.Ping(address); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("sent after Close: %v", err)
+			}
+		}
+		if err := <-done; err == nil {
+			t.Error("Run ended without a reason")
+		}
+	})
+}
+
+type slowWriter struct {
+	net.Conn
+	replied chan struct{}
+}
+
+func (w slowWriter) Write(b []byte) (int, error) {
+	n, err := w.Conn.Write(b)
+	if m, _ := ParseMessage(b); m.Type == TypeObject {
+		<-w.replied
+	}
+	return n, err
+}
+
+// The reply counts, even if the link is gone when the request looks for it.
+func TestReplyBeforeEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 30 {
+			l, r := net.Pipe()
+			w := slowWriter{l, make(chan struct{})}
+			c := NewStream(w)
+			a := &Node{Identity: Identity{1, 1, 1}, Server: &AddressServer{}}
+			ran, done := make(chan error, 1), make(chan error, 1)
+			go func() { ran <- c.Run(t.Context(), nil, a) }()
+			readMessage(t, r)
+			go func() { _, err := a.GetSensor(t.Context(), 2, 7); done <- err }()
+			m := readMessage(t, r)
+			data, _ := ObjectMessage{7, SensorResponse, UintValue(99, 1)}.MarshalBinary()
+			b, _ := Message{To: m.From, From: 2, Type: TypeObject, ID: m.ID, Ack: true, Data: data}.MarshalBinary()
+			if _, err := r.Write(b); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			r.Close()
+			synctest.Wait()
+			close(w.replied)
+			if err := <-done; err != nil {
+				t.Fatalf("lost a reply: %v", err)
+			}
+			if err := <-ran; !errors.Is(err, io.EOF) {
+				t.Fatalf("Run ended with %v", err)
+			}
 		}
 	})
 }
@@ -510,18 +615,25 @@ func TestEncoderSendsRepeatedStepsAndNeverReplays(t *testing.T) {
 }
 
 func TestStreamInterruptsBlockedWrite(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		l, r := net.Pipe()
-		defer r.Close()
-		c := NewStream(l)
-		began := time.Now()
-		if err := c.Ping(Broadcast); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) != writeTimeout {
-			t.Fatalf("blocked write ended after %s: %v", time.Since(began), err)
-		}
-		if err := c.Close(); err != nil {
-			t.Fatal(err)
-		}
-	})
+	for name, secure := range map[string]bool{"write": false, "TLS handshake": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l, r := net.Pipe()
+				defer r.Close()
+				if secure {
+					// The peer reads but never answers, so a write waits for a read.
+					go func() { _, _ = io.Copy(io.Discard, r) }()
+					l = tls.Client(l, &tls.Config{ServerName: "localhost"})
+				}
+				c := NewStream(l)
+				began := time.Now()
+				if err := c.Ping(Broadcast); !errors.Is(err, context.DeadlineExceeded) || time.Since(began) != writeTimeout {
+					t.Fatalf("blocked write ended after %s: %v", time.Since(began), err)
+				}
+				_ = c.Close()
+			})
+		})
+	}
 }
 
 func TestLocalNodesAndCancellation(t *testing.T) {

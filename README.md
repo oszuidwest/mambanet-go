@@ -157,7 +157,7 @@ The server reserves `0x1ffff` and assigns the first free address starting
 at 1. It remembers identities and engine addresses in memory. Supply
 `AddressServer.Store` to keep assignments across restarts. A router accepts
 up to 1024 concurrent links and clients. Each address table and the server
-hold up to 16384 entries. Further new entries are ignored at capacity.
+hold up to 4096 entries. Further new entries are ignored at capacity.
 Use a trusted network. MambaNet messages carry no authentication.
 
 ## Before you connect to an Axum

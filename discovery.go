@@ -12,7 +12,7 @@ import (
 const (
 	nodeTimeout   = 110 * time.Second
 	engineTimeout = 4 * time.Second
-	maxNodes      = 16384
+	maxNodes      = queueSize // so that all of them can leave at once
 )
 
 // A reservation connects a protocol address to a peer on one link.

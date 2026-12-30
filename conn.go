@@ -51,7 +51,7 @@ type Conn struct {
 // An arrival is a message for the loop of Run, or the reason that no more will come.
 type arrival struct {
 	Message
-	local bool
+	local context.Context // of a local sender; nil for a message from the link
 	err   error
 }
 
@@ -99,10 +99,12 @@ func dial(ctx context.Context, d *net.Dialer, network, address string) (*Conn, e
 func (c *Conn) Close() error {
 	c.closeOnce.Do(func() {
 		close(c.done)
-		if s, ok := c.conn.(interface {
-			net.Conn
-			CloseWrite() error
-		}); ok {
+		switch c.conn.(type) {
+		case *net.TCPConn, *net.UnixConn:
+			s := c.conn.(interface {
+				net.Conn
+				CloseWrite() error
+			})
 			_ = s.SetWriteDeadline(time.Now())
 			c.writing <- struct{}{}
 			_ = s.CloseWrite()
@@ -134,7 +136,7 @@ func (c *Conn) send(ctx context.Context, m Message) error {
 	}
 	m.Data = bytes.Clone(m.Data)
 	select {
-	case c.input <- arrival{Message: m, local: true}:
+	case c.input <- arrival{Message: m, local: ctx}:
 		return nil
 	case <-c.done:
 		return net.ErrClosed
@@ -147,6 +149,9 @@ func (c *Conn) send(ctx context.Context, m Message) error {
 // A message for a served node stays here. The Axum's gateway would return it, and
 // one press of a button would then count twice.
 func (c *Conn) transmit(ctx context.Context, m Message) (local bool, err error) {
+	if err := c.ended(ctx); err != nil {
+		return false, err
+	}
 	if err := m.validate(); err != nil {
 		return false, err
 	}
@@ -166,6 +171,17 @@ func (c *Conn) transmit(ctx context.Context, m Message) (local bool, err error) 
 	return local, c.write(ctx, b)
 }
 
+// ended tells why nothing may be sent any more. Look before each step: a select
+// picks at random when it can also go on.
+func (c *Conn) ended(ctx context.Context) error {
+	select {
+	case <-c.done:
+		return net.ErrClosed
+	default:
+		return ctx.Err()
+	}
+}
+
 // write waits for its turn as long as ctx allows. After that only writeTimeout counts:
 // giving up one request must not cut off a frame and with it the link of all nodes.
 func (c *Conn) write(ctx context.Context, b []byte) error {
@@ -176,15 +192,9 @@ func (c *Conn) write(ctx context.Context, b []byte) error {
 		return net.ErrClosed
 	case c.writing <- struct{}{}:
 	}
-	// Look again: select picks at random when its turn comes at the same moment.
-	select {
-	case <-ctx.Done():
+	if err := c.ended(ctx); err != nil {
 		<-c.writing
-		return ctx.Err()
-	case <-c.done:
-		<-c.writing
-		return net.ErrClosed
-	default:
+		return err
 	}
 	late := time.AfterFunc(writeTimeout, func() { _ = c.Close() })
 	err := writeFrame(c.conn, b, c.packet)
@@ -213,7 +223,7 @@ func writeFrame(w io.Writer, b []byte, packet bool) error {
 	return nil
 }
 
-// read has one decoder per stream or datagram.
+// read has one decoder for the whole link. It starts again at each start byte.
 func (c *Conn) read(visit func(Message) error) error {
 	var d Decoder
 	size := 2048
@@ -228,9 +238,6 @@ func (c *Conn) read(visit func(Message) error) error {
 		default:
 		}
 		n, err := c.conn.Read(buf)
-		if c.packet {
-			d = Decoder{}
-		}
 		for _, m := range d.Feed(buf[:n]) {
 			if e := visit(m); e != nil {
 				return e
@@ -325,28 +332,26 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	sweep := time.Now()
-	if err := c.tick(ctx, nodes, sweep); err != nil {
-		return err
-	}
-	for ctx.Err() == nil {
+	err := c.tick(ctx, nodes, sweep)
+	for err == nil && ctx.Err() == nil {
 		if len(c.backlog) > 0 {
 			m := c.backlog[0]
 			c.backlog = c.backlog[1:]
-			if err := c.dispatch(ctx, nodes, m, post); err != nil {
-				return err
-			}
+			err = c.dispatch(ctx, nodes, m, post)
 			continue
 		}
 		select {
 		case <-ctx.Done():
 		case a := <-c.input:
 			if a.err != nil {
-				return a.err
+				err = a.err
+				continue
 			}
-			if err := c.dispatch(ctx, nodes, a.Message, post); err != nil {
-				return err
+			if a.local != nil && a.local.Err() != nil {
+				continue // the request ended while this waited
 			}
-			if !a.local && received != nil {
+			err = c.dispatch(ctx, nodes, a.Message, post)
+			if a.local == nil && received != nil {
 				post(func() { received(a.Message) })
 			}
 		case <-ticker.C:
@@ -355,11 +360,10 @@ func (c *Conn) run(ctx context.Context, received func(Message), nodes []*Node) e
 				c.discover(AddressMessage{}, now, post)
 				sweep = now
 			}
-			if err := c.tick(ctx, nodes, now); err != nil {
-				return err
-			}
+			err = c.tick(ctx, nodes, now)
 		}
 	}
+	cancel(err) // an earlier reason stays
 	return context.Cause(ctx)
 }
 

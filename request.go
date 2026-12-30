@@ -81,6 +81,9 @@ func (n *Node) request(ctx context.Context, to uint32, o ObjectMessage, response
 	if err != nil {
 		return Value{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return Value{}, err // before it replaces another request
+	}
 	ctx, end := context.WithCancelCause(ctx)
 	defer end(nil)
 	r := &request{to: to, number: o.Number, action: o.Action, response: response, end: end}
@@ -104,17 +107,19 @@ func (n *Node) request(ctx context.Context, to uint32, o ObjectMessage, response
 		}
 		select {
 		case <-ctx.Done():
-			if err := context.Cause(ctx); !errors.Is(err, errReplied) {
-				return Value{}, err
-			}
-			if r.reply.Type == Error {
-				return Value{}, fmt.Errorf("mambanet: node %d object %d: %s", to, o.Number, r.reply.Text())
-			}
-			return r.reply, nil
 		case <-c.done:
-			return Value{}, net.ErrClosed
 		case <-time.After(time.Second):
+			continue
 		}
+		switch err := context.Cause(ctx); {
+		case err == nil:
+			return Value{}, net.ErrClosed
+		case !errors.Is(err, errReplied): // a reply counts even if the link is gone now
+			return Value{}, err
+		case r.reply.Type == Error:
+			return Value{}, fmt.Errorf("mambanet: node %d object %d: %s", to, o.Number, r.reply.Text())
+		}
+		return r.reply, nil
 	}
 	return Value{}, fmt.Errorf("%w from node %d for object %d", ErrNoReply, to, o.Number)
 }
