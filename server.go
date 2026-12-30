@@ -26,7 +26,6 @@ type AddressServer struct {
 	assigned map[Identity]AddressMessage
 	used     map[uint32]bool
 	seen     map[Identity]time.Time
-	next     uint32
 }
 
 func (s *AddressServer) init() error {
@@ -43,15 +42,15 @@ func (s *AddressServer) init() error {
 	assigned := make(map[Identity]AddressMessage)
 	used := map[uint32]bool{ServerAddress: true}
 	for _, a := range entries {
-		if !a.usable() || a.Address == 0 || !a.valid() || used[a.Address] || assigned[a.Identity].Address != 0 || len(assigned) >= maxNodes {
-			return errors.New("mambanet: invalid or duplicate stored assignment")
-		}
 		a.Services |= ServiceValid
 		a.Action = AddressAssign
+		if !a.usable() || used[a.Address] || assigned[a.Identity].Address != 0 || len(assigned) >= maxNodes {
+			return errors.New("mambanet: invalid or duplicate stored assignment")
+		}
 		assigned[a.Identity] = a
 		used[a.Address] = true
 	}
-	s.assigned, s.used, s.seen, s.next = assigned, used, make(map[Identity]time.Time), 1
+	s.assigned, s.used, s.seen = assigned, used, make(map[Identity]time.Time)
 	return nil
 }
 
@@ -79,10 +78,10 @@ func (s *AddressServer) handle(a AddressMessage, now time.Time) ([]Message, erro
 		}
 		a = old
 	default:
-		for s.used[s.next] {
-			s.next++
+		a.Address = 1
+		for s.used[a.Address] {
+			a.Address++
 		}
-		a.Address = s.next
 		a.Engine = 0
 		a.Services |= ServiceValid
 	}

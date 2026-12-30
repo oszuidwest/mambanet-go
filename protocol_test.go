@@ -253,11 +253,7 @@ func TestEndedLocalRequestDoesNothing(t *testing.T) {
 		}
 		synctest.Wait()
 		address, _, _ := b.Address()
-		ping, err := Message{To: ServerAddress, Type: TypeAddress, Data: AddressMessage{Action: AddressPing}.bytes()}.MarshalBinary()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := r.Write(ping); err != nil {
+		if err := NewStream(r).Ping(ServerAddress); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -271,7 +267,7 @@ func TestEndedLocalRequestDoesNothing(t *testing.T) {
 		if set != 0 {
 			t.Errorf("set %d times after the request had failed", set)
 		}
-		_, err = a.SetActuator(t.Context(), address, FirstObject, StateValue(1, 1))
+		_, err := a.SetActuator(t.Context(), address, FirstObject, StateValue(1, 1))
 		synctest.Wait()
 		if err != nil || set != 1 {
 			t.Errorf("next request set it %d times: %v", set, err)
@@ -319,8 +315,7 @@ func TestReplyBeforeEnd(t *testing.T) {
 			go func() { _, err := a.GetSensor(t.Context(), 2, 7); done <- err }()
 			m := readMessage(t, r)
 			data, _ := ObjectMessage{7, SensorResponse, UintValue(99, 1)}.MarshalBinary()
-			b, _ := Message{To: m.From, From: 2, Type: TypeObject, ID: m.ID, Ack: true, Data: data}.MarshalBinary()
-			if _, err := r.Write(b); err != nil {
+			if err := NewStream(r).Send(Message{To: m.From, From: 2, Type: TypeObject, ID: m.ID, Ack: true, Data: data}); err != nil {
 				t.Fatal(err)
 			}
 			synctest.Wait()
@@ -433,10 +428,27 @@ func TestDiscoveryChangesAndExpiry(t *testing.T) {
 	})
 }
 
-type testStore struct{ saved []AddressMessage }
+type testStore struct {
+	saved []AddressMessage
+	err   error
+}
 
 func (s *testStore) Load() ([]AddressMessage, error) { return s.saved, nil }
-func (s *testStore) Save(a AddressMessage) error     { s.saved = append(s.saved, a); return nil }
+func (s *testStore) Save(a AddressMessage) error     { s.saved = append(s.saved, a); return s.err }
+
+func TestStoreErrorEndsRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, r := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, r) }()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		full := errors.New("disk full")
+		server := &Node{Identity: Identity{1, 15, 1}, Server: &AddressServer{Store: &testStore{err: full}}}
+		if err := NewStream(l).Run(ctx, nil, server, &Node{Identity: Identity{1, 1, 1}}); !errors.Is(err, full) {
+			t.Fatalf("Run ended with %v", err)
+		}
+	})
+}
 
 func TestAddressServer(t *testing.T) {
 	store := &testStore{}
@@ -493,6 +505,21 @@ func TestAddressServer(t *testing.T) {
 	}
 }
 
+func TestBadStoredAssignments(t *testing.T) {
+	good := AddressMessage{Identity: Identity{2, 1, 1}, Address: 1}
+	for name, bad := range map[string]AddressMessage{
+		"no address":       {Identity: Identity{2, 1, 2}},
+		"zero in identity": {Identity: Identity{2, 0, 2}, Address: 2},
+		"same address":     {Identity: Identity{2, 1, 2}, Address: 1},
+		"same device":      {Identity: good.Identity, Address: 2},
+	} {
+		s := &AddressServer{Store: &testStore{saved: []AddressMessage{good, bad}}}
+		if _, err := s.handle(AddressMessage{Identity: Identity{2, 1, 3}}, start); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestSensorReportingIntervals(t *testing.T) {
 	for f, skip := range map[byte]int{2: 1, 3: 2, 4: 4, 5: 20, 6: 100, 7: 200} {
 		t.Run(fmt.Sprint(f), func(t *testing.T) {
@@ -507,10 +534,6 @@ func TestSensorReportingIntervals(t *testing.T) {
 				b.Data[1] = 0
 			}
 			update(1)
-			ask(t, n, 1, ObjectMessage{1040, SetFrequency, StateValue(0, 1)})
-			if v := value(t, n, 1040, GetSensor); v.Type != Error {
-				t.Fatalf("reported unknown reading %+v", v)
-			}
 			if got := n.Tick(start); len(got) != 1 {
 				t.Fatalf("first tick: %d messages", len(got))
 			}
@@ -599,6 +622,10 @@ func TestEncoderSendsRepeatedStepsAndNeverReplays(t *testing.T) {
 		}
 		if v := value(t, n, 1032, GetSensor); v.Type != Error {
 			t.Fatalf("replayed encoder step %+v", v)
+		}
+		ask(t, n, 1, ObjectMessage{1032, SetFrequency, StateValue(0, 1)})
+		if err := n.UpdateSensor(1032, SintValue(1, 1)); err != nil {
+			t.Fatalf("sent a step after disabling reports: %v", err)
 		}
 	})
 }

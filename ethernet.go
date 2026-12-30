@@ -19,7 +19,7 @@ func ethernetPayload(b []byte) ([]byte, mac) {
 	}
 	// Ethernet may pad short frames to the minimum frame length.
 	end := 14 + overhead + int(b[14+14])
-	if end > len(b) || end > 14+maxFrame || b[end-1] != 0xff {
+	if end > len(b) {
 		return nil, mac{}
 	}
 	return b[14:end], mac(b[6:12])

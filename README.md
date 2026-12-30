@@ -88,6 +88,8 @@ engine.OnSensor = func(from uint32, number uint16, v mambanet.Value) {
     if nodes[from].Identity != button.Identity || number != mambanet.FirstObject {
         return
     }
+    ctx, cancel := context.WithTimeout(ctx, 2*time.Second) // a dead lamp holds up other callbacks
+    defer cancel()
     for addr, node := range nodes {
         if node.Identity == lampID {
             if _, err := engine.SetActuator(ctx, addr, mambanet.FirstObject, v); err != nil {

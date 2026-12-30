@@ -171,7 +171,8 @@ func (n *Node) reset() {
 	n.sensors = nil
 }
 
-// Tick advances the 50 ms sensor timer and returns due announcements and changes.
+// Tick returns the announcements and sensor changes that are due. Run calls it
+// every 50 ms.
 func (n *Node) Tick(now time.Time) []Message {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -377,10 +378,6 @@ func (n *Node) setFrequency(o ObjectMessage) Value {
 			n.frequency = make(map[uint16]byte)
 		}
 		n.frequency[o.Number] = o.Data[0]
-		if r, ok := n.sensors[o.Number]; ok && o.Data[0] == 0 {
-			r.pending = false
-			n.sensors[o.Number] = r
-		}
 	}
 	return n.frequencyValue(o.Number)
 }

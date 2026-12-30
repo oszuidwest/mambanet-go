@@ -99,8 +99,8 @@ func TestRoutedNetwork(t *testing.T) {
 	if got, err := engine.GetInfo(ctx, button, FirstObject); err != nil || got.Sensor != state {
 		t.Fatalf("button info %+v: %v", got, err)
 	}
-	if got, err := engine.SetEngine(ctx, button, addr); err != nil || got != addr {
-		t.Fatalf("set engine returned %d: %v", got, err)
+	if err := engine.SetEngine(ctx, button, addr); err != nil {
+		t.Fatal(err)
 	}
 	if got, err := engine.GetEngine(ctx, button); err != nil || got != addr {
 		t.Fatalf("default engine %d: %v", got, err)

@@ -24,6 +24,8 @@ type reading struct {
 // Event. They send synchronously at every nonzero frequency and never replay
 // an operation in response to GetSensor. The wire type alone cannot tell an
 // encoder step from an absolute signed reading.
+//
+// Concurrent calls for the same object may go out in either order.
 func (n *Node) UpdateSensor(number uint16, v Value) error {
 	n.mu.Lock()
 	m, err := n.sensorMessage(number, v)
@@ -58,8 +60,8 @@ func (n *Node) flush(now time.Time, out []Message) []Message {
 		if !r.pending {
 			continue
 		}
-		f := n.currentFrequency(number) // never 0 while pending, see setFrequency
-		if f > 1 && now.Before(r.next) {
+		f := n.currentFrequency(number)
+		if f == 0 || f > 1 && now.Before(r.next) {
 			continue
 		}
 		m, err := n.sensorMessage(number, r.value)

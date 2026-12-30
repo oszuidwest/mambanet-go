@@ -144,7 +144,7 @@ func TestRunSendsNothing(t *testing.T) {
 	for name, run := range map[string]func(*Conn) error{
 		"ended context": func(c *Conn) error { return c.Run(ended, nil, good) },
 		"no identity":   func(c *Conn) error { return c.Run(t.Context(), nil, good, &Node{}) },
-		"same twice":    func(c *Conn) error { return c.Run(t.Context(), nil, good, good) },
+		"same identity": func(c *Conn) error { return c.Run(t.Context(), nil, good, &Node{Identity: good.Identity}) },
 		"full router":   func(c *Conn) error { return (&Router{active: maxLinks}).Bridge(t.Context(), c) },
 	} {
 		l, r := net.Pipe()

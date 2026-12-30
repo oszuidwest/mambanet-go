@@ -180,18 +180,7 @@ func (n *Node) SetFrequency(ctx context.Context, to uint32, number uint16, f byt
 
 // GetEngine reads the node's default engine address from actuator 14.
 func (n *Node) GetEngine(ctx context.Context, to uint32) (uint32, error) {
-	return engineReply(n.GetActuator(ctx, to, 14))
-}
-
-// SetEngine sets the node's default engine address. Zero selects broadcast.
-func (n *Node) SetEngine(ctx context.Context, to, engine uint32) (uint32, error) {
-	if engine >= Broadcast {
-		return 0, errors.New("mambanet: invalid engine address")
-	}
-	return engineReply(n.SetActuator(ctx, to, 14, UintValue(engine, 4)))
-}
-
-func engineReply(v Value, err error) (uint32, error) {
+	v, err := n.GetActuator(ctx, to, 14)
 	if err != nil {
 		return 0, err
 	}
@@ -199,4 +188,13 @@ func engineReply(v Value, err error) (uint32, error) {
 		return 0, errors.New("mambanet: invalid engine response")
 	}
 	return v.bits(), nil
+}
+
+// SetEngine sets the node's default engine address. Zero selects broadcast.
+func (n *Node) SetEngine(ctx context.Context, to, engine uint32) error {
+	if engine >= Broadcast {
+		return errors.New("mambanet: invalid engine address")
+	}
+	_, err := n.SetActuator(ctx, to, 14, UintValue(engine, 4))
+	return err
 }
