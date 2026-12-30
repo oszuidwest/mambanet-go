@@ -25,7 +25,7 @@ It needs Go 1.26 or later and only uses the standard library. The package name i
 | TCP | `DialTCP(ctx, host)` | Linux, macOS, Windows |
 | Unix stream | `DialUnix(ctx, path)` | Systems with Unix sockets |
 | Ethernet, type `0x8820` | `OpenEthernet("eth0")` | Linux with packet socket permission |
-| Other byte stream | `NewStream(rw)` | Any, if closing `rw` interrupts its reads and writes |
+| Other full duplex byte stream | `NewStream(rw)` | Any, if closing `rw` interrupts its reads and writes |
 
 TCP and UDP use port 34848 unless `host` includes another one. The last argument of `Dial` is the local UDP port, and each program on a computer needs its own. MambaNet can also run over CAN and RS-232, but this package doesn't support those.
 
@@ -34,8 +34,6 @@ For a D&R Axum console, use UDP with a fixed local port. A lost TCP connection c
 To read captured messages without a connection, use `ParseMessage` or a `Decoder`.
 
 ## A node with a button
-
-In these examples, cancelling `ctx` stops the program.
 
 ```go
 button := &mambanet.Node{
@@ -58,9 +56,9 @@ edge := func(state uint32) error {
 }
 ```
 
-The numbers in `Identity` tell nodes apart, so each device needs its own and has to keep it. D&R assigns the manufacturer numbers. The `0x7fff` here is only an example.
+Give each node its own permanent `Identity`. D&R assigns the manufacturer numbers. The `0x7fff` here is only an example.
 
-`Run` asks for an address every six seconds until the node gets one. After that it answers requests and announces the node every 30 seconds. It closes the connection when `ctx` ends or the link fails. To reconnect, open a new connection and call `Run` on that. A request that failed because of this may already have been carried out, and events aren't sent again.
+`Run` asks for an address every six seconds until the node gets one. Once the node has an address, it announces itself every 30 seconds and answers requests as they arrive. `Run` closes the connection when `ctx` ends or the link fails. To reconnect, open a new connection and call `Run` on that. A request that failed because of this may already have been carried out, and events aren't sent again.
 
 Other nodes can change how often a sensor is reported. At a slower rate only the latest value is sent, so a release could replace a press. That's why the button has `Event: true`, which sends every change immediately unless reports are turned off. `GetSensor` returns an error for an event, and for a sensor that has no reading yet.
 
@@ -97,7 +95,7 @@ A node sends its sensor changes to its default engine, or to everyone as long as
 
 `Nodes` lists the nodes that have announced themselves on this connection. The `Ping` before `Run` asks all nodes to do that right away. An engine announces itself every second and is removed after four seconds without an announcement. Any other node is removed after 110 seconds. Set `OnNodeChange` on the connection to hear when nodes come and go.
 
-Callbacks can make requests. They run one at a time, in order, so a slow one holds up the others.
+Callbacks can make requests. They run one at a time, in order, so a slow one holds up the others. If the queue of 4096 callbacks fills up, `Run` returns an error.
 
 A running node can read the sensors and actuators of other nodes, set their actuators, and change their reporting frequency and default engine. Such a request is sent up to 15 times, one second apart, until there is a reply. Use a context with a deadline if that takes too long. When a reply gets lost, the other node can carry out the same command twice.
 

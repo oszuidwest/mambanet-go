@@ -24,6 +24,6 @@ The console remembers the objects for each manufacturer, product and major firmw
 
 ## Buttons and readings
 
-Send a release after every press. A button that is held for 750 ms or longer can switch back when it is released, so a late release can undo a toggle.
+Send a release after every press. If a button is held for 750 ms or longer, its release can undo a toggle.
 
 The engine can treat the reply to a sensor request as an operation. Wait for a real reading before you call `UpdateSensor`. Until then, the node answers sensor requests with an error.
