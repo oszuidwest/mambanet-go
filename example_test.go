@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/oszuidwest/mambanet-go"
 )
@@ -20,6 +21,7 @@ func Example() {
 		Objects: []mambanet.Object{{
 			Description: "Button",
 			Frequency:   1,
+			Event:       true,
 			Sensor:      mambanet.Range{Type: mambanet.State, Size: 1, Max: 1},
 			Actuator:    mambanet.Range{Type: mambanet.State, Size: 1, Max: 1},
 		}},
@@ -28,28 +30,27 @@ func Example() {
 		},
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	conn, err := mambanet.Dial(ctx, "192.0.2.10", mambanet.LocalPort)
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	defer conn.Close()
-	go func() { log.Println(conn.Run(ctx, nil, button)) }()
+	done := make(chan error, 1)
+	go func() { done <- conn.Run(ctx, nil, button) }()
+	defer func() { cancel(); <-done }()
 
-	// Every true is a press and every false a release. Reading a real button is up to you.
-	presses := make(chan bool)
-	for pressed := range presses {
-		var state uint32
-		if pressed {
-			state = 1
-		}
-		m, err := button.SensorMessage(mambanet.FirstObject, mambanet.StateValue(state, 1))
-		if err != nil {
-			log.Println(err) // ErrNoAddress until the node has been given an address
-			continue
-		}
-		if err := conn.Send(m); err != nil {
-			log.Println(err)
+	if _, err := conn.WaitNode(ctx, button.Identity); err != nil {
+		log.Print(err)
+		return
+	}
+	// Send both edges of one press.
+	for _, state := range []uint32{1, 0} {
+		if err := button.UpdateSensor(mambanet.FirstObject, mambanet.StateValue(state, 1)); err != nil {
+			log.Print(err)
+			return
 		}
 	}
 }

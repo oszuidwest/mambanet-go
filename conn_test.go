@@ -51,7 +51,7 @@ func TestRun(t *testing.T) {
 	g := &gateway{T: t, PacketConn: listener}
 	defer g.Close()
 
-	set := make(chan Value, 1)
+	set := make(chan Value, 2)
 	node := &Node{
 		Identity:   Identity{0xffff, 1, 1},
 		Objects:    []Object{{Sensor: Range{Type: State, Size: 1, Max: 1}, Actuator: Range{Type: State, Size: 1, Max: 1}}},
@@ -76,7 +76,9 @@ func TestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.send(b[:9]) // half a message must not harm the next one
+	split := reference(t, "messages.txt")["button"]
+	g.send(split[:9]) // A message cannot span UDP datagrams.
+	g.send(split[9:])
 	g.send(b)
 	if a, err := ParseAddress(g.receive().Data); err != nil || a.Address != 8 || a.Services != ServiceValid {
 		t.Fatalf("confirmation %+v (%v)", a, err)
@@ -100,22 +102,28 @@ func TestRun(t *testing.T) {
 		t.Errorf("button press %+v", m)
 	}
 
-	data, err := ObjectMessage{FirstObject, SetActuator, StateValue(1, 1)}.MarshalBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err = Message{To: 8, From: 2, Type: TypeObject, Data: data}.MarshalBinary()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.send(b)
-	select {
-	case v := <-set:
-		if v.Type != State || v.Data[0] != 1 {
-			t.Errorf("lamp set to %+v", v)
+	var both []byte // a gateway may put more than one message in a datagram
+	for _, on := range []uint32{1, 0} {
+		data, err := ObjectMessage{FirstObject, SetActuator, StateValue(on, 1)}.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Error("lamp not set")
+		b, err := Message{To: 8, From: 2, Type: TypeObject, Data: data}.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		both = append(both, b...)
+	}
+	g.send(both)
+	for _, on := range []byte{1, 0} {
+		select {
+		case v := <-set:
+			if v.Type != State || v.Data[0] != on {
+				t.Errorf("lamp set to %+v, want %d", v, on)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("lamp not set")
+		}
 	}
 
 	cancel()
@@ -130,30 +138,28 @@ func TestRun(t *testing.T) {
 }
 
 func TestRunSendsNothing(t *testing.T) {
-	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	conn, err := Dial(t.Context(), listener.LocalAddr().String(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	good := &Node{Identity: Identity{1, 1, 1}}
-	if err := conn.Run(ended, nil, good); !errors.Is(err, context.Canceled) {
-		t.Errorf("with a context that has ended: %v", err)
-	}
-	if err := conn.Run(t.Context(), nil, good, &Node{}); err == nil {
-		t.Error("accepted a node without an identity")
-	}
-	if err := listener.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if n, _, err := listener.ReadFrom(make([]byte, 200)); err == nil {
-		t.Errorf("received %d bytes", n)
+	for name, run := range map[string]func(*Conn) error{
+		"ended context": func(c *Conn) error { return c.Run(ended, nil, good) },
+		"no identity":   func(c *Conn) error { return c.Run(t.Context(), nil, good, &Node{}) },
+		"same identity": func(c *Conn) error { return c.Run(t.Context(), nil, good, &Node{Identity: good.Identity}) },
+		"full router":   func(c *Conn) error { return (&Router{active: maxLinks}).Bridge(t.Context(), c) },
+	} {
+		l, r := net.Pipe()
+		t.Cleanup(func() { r.Close() })
+		w := &halfWriter{ReadWriteCloser: l}
+		conn := NewStream(w)
+		if err := run(conn); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := conn.WaitNode(t.Context(), good.Identity); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s: connection left open: %v", name, err)
+		}
+		if w.written != 0 {
+			t.Errorf("%s: wrote %d bytes", name, w.written)
+		}
 	}
 }
 
@@ -168,7 +174,7 @@ func TestDialAddsPort(t *testing.T) {
 			t.Errorf("%s: %v", address, err)
 			continue
 		}
-		if got := conn.conn.RemoteAddr().String(); got != want {
+		if got := conn.conn.(net.Conn).RemoteAddr().String(); got != want {
 			t.Errorf("%s became %s, want %s", address, got, want)
 		}
 		if err := conn.Close(); err != nil {

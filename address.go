@@ -33,6 +33,8 @@ const (
 
 // Services of a node in an address message.
 const (
+	ServiceServer byte = 0x01 // the node assigns addresses
+	ServiceError  byte = 0x40 // the node reports an error
 	ServiceEngine byte = 0x02 // the node is an engine
 	ServiceValid  byte = 0x80 // the address is valid
 )
@@ -76,4 +78,10 @@ func ParseAddress(b []byte) (AddressMessage, error) {
 		Engine:   binary.BigEndian.Uint32(b[11:]),
 		Services: b[15],
 	}, nil
+}
+
+// Zero fields are wildcards only in a ping.
+func (a AddressMessage) usable() bool {
+	return a.Address < Broadcast && a.Engine < Broadcast && (a.Action == AddressPing ||
+		(a.Action <= AddressAssign && a.valid() && (a.Address != 0 || a.Services&ServiceValid == 0)))
 }

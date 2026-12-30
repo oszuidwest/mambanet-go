@@ -145,3 +145,20 @@ func (d *Decoder) Feed(data []byte) []Message {
 	}
 	return out
 }
+
+// validate checks the payload before sending or forwarding it. The raw
+// codec stays usable for examining damaged captures. The limits in object
+// information are left to ParseObjectInfo, which tells the asker what is wrong.
+func (m Message) validate() error {
+	switch m.Type {
+	case TypeAddress:
+		a, err := ParseAddress(m.Data)
+		if err != nil || !a.usable() {
+			return errors.New("mambanet: invalid address message")
+		}
+	case TypeObject:
+		_, err := ParseObject(m.Data)
+		return err
+	}
+	return nil
+}

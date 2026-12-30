@@ -3,7 +3,6 @@
 package mambanet
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -134,7 +133,7 @@ func (r Range) check(v Value) error {
 // resize returns v with the size of the range, as libmbn stores it.
 func (r Range) resize(v Value) Value {
 	if len(v.Data) == r.Size {
-		return Value{v.Type, bytes.Clone(v.Data)}
+		return v // ParseObject already copied the data.
 	}
 	switch v.Type {
 	case Octets, Bits:
@@ -222,6 +221,7 @@ func (r Range) parseLimits(b []byte, limits ...*float64) ([]byte, error) {
 type Object struct {
 	Description string // at most 32 bytes
 	Frequency   byte   // how often changes are wanted: 0 is never, 1 at once, 2 to 7 slower
+	Event       bool   // every enabled change is an operation, see Node.UpdateSensor
 	Sensor      Range
 	Actuator    Range
 }
