@@ -572,7 +572,7 @@ func TestSensorReportingIntervals(t *testing.T) {
 				b.Data[1] = 0
 			}
 			update(1)
-			if got := n.Tick(start); len(got) != 1 {
+			if got := n.Tick(start.Add(time.Millisecond)); len(got) != 1 { // a late tick must not delay the next one
 				t.Fatalf("first tick: %d messages", len(got))
 			}
 			update(2)

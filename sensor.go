@@ -70,7 +70,7 @@ func (n *Node) flush(now time.Time, out []Message) []Message {
 		}
 		out = append(out, m)
 		skipped := [...]int{0, 0, 1, 2, 4, 20, 100, 200}
-		r.next = now.Add(time.Duration(skipped[f]+1) * 50 * time.Millisecond)
+		r.next = now.Add(time.Duration(skipped[f])*50*time.Millisecond + 25*time.Millisecond) // half a tick early, because ticks can be late
 		r.pending = false
 		n.sensors[number] = r
 	}
