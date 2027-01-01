@@ -26,8 +26,8 @@ The console remembers object descriptions by manufacturer, product and major fir
 
 Send a release after every press. If a button is held for 750 ms or longer, its release can undo a toggle.
 
-If the connection breaks while a button is held, it can stay on. After reconnecting, wait for the engine to load the node. An address isn't enough. Until then, the engine ignores button releases and can repeat an old lamp value. On one console, loading took up to 2.5 seconds after the node got its address.
+If the connection breaks while a button is held, it can stay on. After reconnecting, wait for the engine to load the node. Until then, it ignores button releases and can repeat an old lamp value. No message tells you when loading is done, and an address isn't enough. On one console it took up to 2.5 seconds after the node got its address, so wait longer than that. Check the console if the button stays on.
 
-Send one release only if the engine still reports that button's lamp as on. If it reports the lamp as off, forget the press. If you don't know the state, send nothing. A release without a press can switch a module on and put a microphone on air. The same can happen if somebody presses that button on the console at the same moment.
+Then send one release, and only if the engine reports that button's lamp as on. If it reports the lamp as off, forget the press. If you don't know the state, send nothing. Whatever you did, send nothing more when the user lets go of the button. A release without a press can switch a module on and put a microphone on air. The same can happen if somebody presses that button on the console at the same moment.
 
 The engine can treat the reply to a sensor request as an operation. Wait for a real reading before you call `UpdateSensor`. Until then, the node answers sensor requests with an error.
